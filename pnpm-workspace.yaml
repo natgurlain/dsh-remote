@@ -1,0 +1,5 @@
+# Native modules come from DSH packages used here only for their types.
+allowBuilds:
+  '@deepseek-ai/dsh-subprocess-local': false
+  koffi: false
+  node-pty: false

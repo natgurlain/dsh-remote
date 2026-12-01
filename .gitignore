@@ -1,0 +1,7 @@
+node_modules/
+lib/
+*.tsbuildinfo
+coverage/
+.DS_Store
+# Review notes with local machine paths; not for publishing
+docs/PLAN.md
