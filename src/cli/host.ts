@@ -251,3 +251,27 @@ ${dshEnv(layout)}
 ${shq(layout.node)} ${shq(bin)} plugin --profile web add ${shq(target)} >&2
 `, 'installing the companion plugin')
 }
+
+/**
+ * Node script run on the host: asks the companion which conversations are
+ * running and prints them as JSON (`null` when the companion does not answer).
+ * argv[1] is the companion's socket.
+ */
+export const RUNNING_SCRIPT = [
+  "const s = require('net').connect(process.argv[1]); let b = ''; let done = false",
+  "const end = (v) => { if (done) return; done = true; console.log(JSON.stringify(v)); s.destroy() }",
+  "s.on('connect', () => s.write(JSON.stringify({ id: 1, method: 'sessions.list', params: {} }) + '\\n'))",
+  "s.on('data', (d) => { b += d; let i; while ((i = b.indexOf('\\n')) !== -1) { const f = JSON.parse(b.slice(0, i)); b = b.slice(i + 1); if (f.id !== 1) continue; end(Array.isArray(f.result) ? f.result.filter((x) => x.running && typeof x.header.parentSession !== 'string').map((x) => ({ id: x.id, cwd: x.header.cwd })) : null) } })",
+  "s.on('error', () => end(null)); setTimeout(() => end(null), 5000).unref()",
+].join('\n')
+
+/** Host conversations running now (subagents count with their parent), or undefined when the companion does not answer. */
+export async function runningConversations(alias: string, layout: HostLayout): Promise<Array<{ id: string; cwd?: string }> | undefined> {
+  const result = await remote(alias, `${shq(layout.node)} -e ${shq(RUNNING_SCRIPT)} ${shq(companionSocket(layout))}`)
+  if (result.code !== 0) return undefined
+  try {
+    return JSON.parse(result.stdout.trim().split('\n').at(-1) ?? 'null') ?? undefined
+  } catch {
+    return undefined
+  }
+}

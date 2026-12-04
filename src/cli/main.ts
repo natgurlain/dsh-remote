@@ -25,8 +25,8 @@ import { VERSION } from '../version.ts'
 import { dshHome, dshVersion, referenceDsh } from './dsh.ts'
 import { remote, shq } from './exec.ts'
 import {
-  companionSocket, hostDshVersion, hostKeyNames, hostLayout, hostPatch, installCompanion, installDsh, installNode, installPnpm, serverState, serverUrl,
-  startServer, stopServer, writeKeys, writeProfile,
+  companionSocket, hostDshVersion, runningConversations, hostKeyNames, hostLayout, hostPatch, installCompanion, installDsh, installNode, installPnpm, serverState, serverUrl,
+  startServer, stopServer, writeKeys, writeProfile, type HostLayout,
 } from './host.ts'
 import { addHostToProfile, packSelf, removeHostFromProfile } from './app.ts'
 import { readKeys, readModelSetup } from './models.ts'
@@ -94,6 +94,24 @@ interface SetupOptions {
   appProfile?: string | undefined
   /** Copy only these keys (default: every key the model settings name). */
   keys?: string[] | undefined
+  /** Restart DSH on the host even while conversations run there. */
+  force?: boolean | undefined
+}
+
+/**
+ * Restarting DSH on the host ends the turns running there: refuse while a
+ * conversation runs, unless forced.
+ */
+async function ensureIdle(alias: string, layout: HostLayout, force: boolean, action: string): Promise<void> {
+  if (force || !(await serverState(alias, layout)).running) return
+  const running = await runningConversations(alias, layout)
+  if (running === undefined) {
+    process.stderr.write(`! could not ask DSH on ${alias} what is running; ${action} anyway\n`)
+    return
+  }
+  if (running.length === 0) return
+  const list = running.map((item) => `  ${item.id}${item.cwd === undefined ? '' : ` (${item.cwd})`}`).join('\n')
+  throw new Error(`${String(running.length)} conversation${running.length === 1 ? ' is' : 's are'} running on ${alias}, and ${action} would end ${running.length === 1 ? 'it' : 'them'}:\n${list}\nTry again when ${running.length === 1 ? 'it finishes' : 'they finish'}, or add --force.`)
 }
 
 async function setup(alias: string, options: SetupOptions): Promise<State> {
@@ -105,6 +123,7 @@ async function setup(alias: string, options: SetupOptions): Promise<State> {
   for (const warning of warnings) process.stderr.write(`! ${warning}\n`)
   if (errors.length > 0) throw new Error(errors.join('\n'))
   const layout = hostLayout(facts.home)
+  await ensureIdle(alias, layout, options.force === true, 'restarting DSH there')
 
   await installNode(alias, facts, layout, join(dshHome(), 'remote', 'cache'), step)
   await installDsh(alias, layout, version, step)
@@ -259,12 +278,12 @@ async function removeHost(alias: string, yes: boolean): Promise<void> {
 }
 
 const USAGE = [
-  'usage: dsh-remote setup <alias> [--workspace <dir>] [--port <n>] [--from-profile <name>] [--copy-keys | --no-copy-keys] [--keys A,B]',
+  'usage: dsh-remote setup <alias> [--workspace <dir>] [--port <n>] [--from-profile <name>] [--copy-keys | --no-copy-keys] [--keys A,B] [--force]',
   '       dsh-remote open <alias> [--browser <name>]',
   '       dsh-remote status <alias>',
   '       dsh-remote stop <alias> [--server]',
   '       dsh-remote doctor <alias>',
-  '       dsh-remote upgrade <alias>',
+  '       dsh-remote upgrade <alias> [--force]',
   '       dsh-remote remove <alias> --yes',
 ]
 
@@ -283,6 +302,7 @@ export async function main(argv: readonly string[]): Promise<number> {
       browser: { type: 'string' },
       server: { type: 'boolean' },
       yes: { type: 'boolean' },
+      force: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },
     },
@@ -300,7 +320,7 @@ export async function main(argv: readonly string[]): Promise<number> {
   switch (command) {
     case 'setup': {
       const alias = validAlias(aliasArg)
-      await setup(alias, { workspace: values.workspace, port, fromProfile: values['from-profile'], version: values['dsh-version'], copyKeys, keys })
+      await setup(alias, { workspace: values.workspace, port, fromProfile: values['from-profile'], version: values['dsh-version'], copyKeys, keys, force: values.force === true })
       out(`${alias} is ready. Restart the DSH app: its conversations appear in the sidebar under "${alias} · …".`)
       out(`(\`dsh-remote open ${alias}\` also opens the host's own DSH window.)`)
       return 0
@@ -318,7 +338,7 @@ export async function main(argv: readonly string[]): Promise<number> {
     case 'upgrade': {
       const alias = validAlias(aliasArg)
       const previous = await readState(alias)
-      await setup(alias, { workspace: values.workspace ?? previous.workspace, port: port ?? previous.port, fromProfile: values['from-profile'] ?? previous.fromProfile, version: values['dsh-version'], copyKeys, keys })
+      await setup(alias, { workspace: values.workspace ?? previous.workspace, port: port ?? previous.port, fromProfile: values['from-profile'] ?? previous.fromProfile, version: values['dsh-version'], copyKeys, keys, force: values.force === true })
       out(`${alias} follows your DSH now. Open it with:\n  dsh-remote open ${alias}`)
       return 0
     }
