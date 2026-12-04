@@ -167,6 +167,8 @@ export async function hostKeyNames(alias: string, layout: HostLayout): Promise<s
 
 export interface ServerState {
   running: boolean
+  /** Runs as the systemd user service (it restarts on failure and starts at boot). */
+  service?: boolean | undefined
   pid?: number | undefined
   port?: number | undefined
   version?: string | undefined
@@ -175,7 +177,9 @@ export interface ServerState {
 /** Whether `dsh web` runs on the host, and on which port and version. */
 export async function serverState(alias: string, layout: HostLayout): Promise<ServerState> {
   const result = await remote(alias, `
-p=$(cat ${shq(layout.pid)} 2>/dev/null || true)
+p=$(systemctl --user show -p MainPID --value ${SERVICE} 2>/dev/null || true)
+[ "$p" = 0 ] && p=
+[ -n "$p" ] && echo "service=yes" || p=$(cat ${shq(layout.pid)} 2>/dev/null || true)
 [ -n "$p" ] && kill -0 "$p" 2>/dev/null || { echo "running=no"; exit 0; }
 echo "running=yes"; echo "pid=$p"
 tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null || ps -o args= -p "$p"
@@ -185,18 +189,83 @@ tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null || ps -o args= -p "$p"
   const pid = Number(/pid=(\d+)/.exec(text)?.[1])
   const port = Number(/--port (\d+)/.exec(text)?.[1])
   const version = /dsh-([0-9A-Za-z.+-]+)\/node_modules\/@deepseek-ai\/dsh/.exec(text)?.[1]
-  return { running: true, pid: Number.isFinite(pid) ? pid : undefined, port: Number.isFinite(port) ? port : undefined, version }
+  return { running: true, service: text.includes('service=yes'), pid: Number.isFinite(pid) ? pid : undefined, port: Number.isFinite(port) ? port : undefined, version }
 }
 
-/** Start `dsh web` on the host (loopback only), in the workspace, and wait until it serves. */
-export async function startServer(alias: string, layout: HostLayout, version: string, port: number, workspace: string): Promise<void> {
+/** The systemd user unit that keeps DSH running on the host. */
+export const SERVICE = 'dsh-remote.service'
+
+/** A systemd unit argument: double-quoted, with `\`, `"`, `%` and `$` escaped. */
+function unitQuote(value: string): string {
+  return `"${value.replace(/[\\"]/g, (c) => `\\${c}`).replace(/%/g, '%%').replace(/\$/g, '$$$$')}"`
+}
+
+/**
+ * The unit: `dsh web` as the user, restarted when it fails, started at boot
+ * (with linger, without a login). `path` is the PATH an SSH session on the
+ * host has, so the agent's commands find what they found under nohup.
+ */
+export function serviceUnit(layout: HostLayout, version: string, port: number, workspace: string, path: string): string {
   const { bin } = layout.dsh(version)
+  return [
+    '# Written by dsh-remote setup; `dsh-remote upgrade` rewrites it.',
+    '[Unit]',
+    'Description=DeepSeek Harness for dsh-remote',
+    'After=network-online.target',
+    '',
+    '[Service]',
+    'Type=simple',
+    `WorkingDirectory=${workspace}`,
+    `Environment=${unitQuote(`DSH_HOME=${layout.home}`)}`,
+    `Environment=${unitQuote(`PATH=${layout.base}/pnpm/node_modules/.bin:${layout.nodeBin}:${path}`)}`,
+    `ExecStart=${[layout.node, bin, 'web', '--no-open', '--host', '127.0.0.1', '--port', String(port)].map(unitQuote).join(' ')}`,
+    `StandardOutput=append:${layout.log}`,
+    `StandardError=append:${layout.log}`,
+    'Restart=on-failure',
+    'RestartSec=5',
+    '',
+    '[Install]',
+    'WantedBy=default.target',
+    '',
+  ].join('\n')
+}
+
+/** Whether the host has a systemd user manager this SSH session can reach. */
+async function hasUserSystemd(alias: string): Promise<boolean> {
+  return (await remote(alias, 'command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1')).code === 0
+}
+
+/**
+ * Start `dsh web` on the host (loopback only), in the workspace, and wait
+ * until it serves: as a systemd user service with linger where the host has
+ * one (it then survives logout and reboot), with nohup otherwise.
+ * @returns how it runs.
+ */
+export async function startServer(alias: string, layout: HostLayout, version: string, port: number, workspace: string): Promise<'systemd' | 'nohup'> {
+  const { bin } = layout.dsh(version)
+  const systemd = await hasUserSystemd(alias)
+  let launch: string
+  if (systemd) {
+    const path = (await remoteOk(alias, 'printf %s "$PATH"', 'reading PATH on the host')).trim()
+    const unit = Buffer.from(serviceUnit(layout, version, port, workspace, path)).toString('base64')
+    launch = `
+d="\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; mkdir -p "$d"
+printf %s ${shq(unit)} | base64 -d > "$d/${SERVICE}"
+loginctl enable-linger "$USER" >/dev/null 2>&1 || echo "! linger is off: DSH stops when you log out of ${alias} (ask an admin for loginctl enable-linger)" >&2
+systemctl --user daemon-reload
+systemctl --user enable ${SERVICE} >/dev/null 2>&1
+systemctl --user restart ${SERVICE}
+systemctl --user show -p MainPID --value ${SERVICE} > ${shq(layout.pid)}`
+  } else {
+    launch = `
+cd ${shq(workspace)}
+nohup ${shq(layout.node)} ${shq(bin)} web --no-open --host 127.0.0.1 --port ${String(port)} >> ${shq(layout.log)} 2>&1 < /dev/null &
+echo $! > ${shq(layout.pid)}`
+  }
   await remoteOk(alias, `
 ${dshEnv(layout)}
-cd ${shq(workspace)}
 : > ${shq(layout.log)}
-nohup ${shq(layout.node)} ${shq(bin)} web --no-open --host 127.0.0.1 --port ${String(port)} >> ${shq(layout.log)} 2>&1 < /dev/null &
-echo $! > ${shq(layout.pid)}
+${launch}
 i=0
 while [ $i -lt 90 ]; do
   grep -q "http://127.0.0.1:${String(port)}/?token=" ${shq(layout.log)} && exit 0
@@ -205,11 +274,15 @@ while [ $i -lt 90 ]; do
 done
 echo "DSH did not start within 90 s" >&2; tail -20 ${shq(layout.log)} >&2; exit 1
 `, 'starting DSH on the host')
+  return systemd ? 'systemd' : 'nohup'
 }
 
-/** Stop the host server (its whole process group). */
+/** Stop the host server: the service when it runs as one (so it does not come back), else its process. */
 export async function stopServer(alias: string, layout: HostLayout): Promise<boolean> {
   const result = await remote(alias, `
+if command -v systemctl >/dev/null && systemctl --user is-active --quiet ${SERVICE} 2>/dev/null; then
+  systemctl --user stop ${SERVICE}; rm -f ${shq(layout.pid)}; echo stopped=yes; exit 0
+fi
 p=$(cat ${shq(layout.pid)} 2>/dev/null || true)
 [ -n "$p" ] && kill -0 "$p" 2>/dev/null || { rm -f ${shq(layout.pid)}; echo stopped=no; exit 0; }
 kill "$p"; i=0; while kill -0 "$p" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done

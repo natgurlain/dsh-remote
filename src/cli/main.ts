@@ -26,7 +26,7 @@ import { dshHome, dshVersion, referenceDsh } from './dsh.ts'
 import { remote, shq } from './exec.ts'
 import {
   companionSocket, hostDshVersion, runningConversations, hostKeyNames, hostLayout, hostPatch, installCompanion, installDsh, installNode, installPnpm, serverState, serverUrl,
-  startServer, stopServer, writeKeys, writeProfile, type HostLayout,
+  SERVICE, startServer, stopServer, writeKeys, writeProfile, type HostLayout,
 } from './host.ts'
 import { addHostToProfile, packSelf, removeHostFromProfile } from './app.ts'
 import { readKeys, readModelSetup } from './models.ts'
@@ -177,7 +177,8 @@ async function setup(alias: string, options: SetupOptions): Promise<State> {
   const server = await serverState(alias, layout)
   if (server.running) await stopServer(alias, layout)
   step(`starting DSH ${version} on ${alias}`)
-  await startServer(alias, layout, version, state.port, state.workspace)
+  const how = await startServer(alias, layout, version, state.port, state.workspace)
+  step(how === 'systemd' ? `DSH runs on ${alias} as the systemd user service ${SERVICE}: it restarts if it fails and starts at boot` : `DSH runs on ${alias} with nohup (no systemd user manager there): it survives logout, not a reboot`)
   return state
 }
 
@@ -211,7 +212,7 @@ async function status(alias: string): Promise<boolean> {
   const server = await serverState(alias, layout)
   const tunnel = await tunnelUp(alias, tunnelPaths(stateDir(alias)))
   out(`${alias}: DSH ${state.version}, workspace ${state.workspace}, port ${String(state.port)}`)
-  out(`  server on ${alias}: ${server.running ? `running (pid ${String(server.pid)}${server.version === undefined ? '' : `, ${server.version}`})` : 'stopped'}`)
+  out(`  server on ${alias}: ${server.running ? `running (pid ${String(server.pid)}${server.version === undefined ? '' : `, ${server.version}`}, ${server.service === true ? `service ${SERVICE}` : 'nohup'})` : 'stopped'}`)
   out(`  tunnel here:   ${tunnel ? `up (http://127.0.0.1:${String(state.port)})` : 'down'}`)
   return server.running && tunnel
 }

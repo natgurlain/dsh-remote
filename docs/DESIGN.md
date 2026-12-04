@@ -12,7 +12,7 @@ What Claude Code's SSH sessions do, and how dsh-remote gives the same in DSH (pl
 | Claude Code (SSH environment) | dsh-remote | State |
 |---|---|---|
 | Add an SSH host (host, user, key from `~/.ssh/config`) | `dsh-remote setup <alias>` installs DSH and the companion on the host, adds the host to the app | done (CLI); in-app "add host" is M5 |
-| Claude Code installed and run on the host | DSH runs on the host (`dsh web`, nohup); the companion plugin serves the app over a 0600 Unix socket | done; systemd + linger is M5 |
+| Claude Code installed and run on the host | DSH runs on the host (`dsh web`) as a systemd user service with linger (nohup where there is none); the companion plugin serves the app over a 0600 Unix socket | done |
 | Pick a folder on the host | In-app folder browser lists **SSH: <host>** above this machine's folders; browse, create folders, open | done |
 | Session runs in that host folder | New session in a host workspace is created on the host; its agent, tools, shell and files are the host's | done |
 | Sessions listed in the app, grouped by folder | Host conversations mirrored live into the sidebar under "<host> · <folder>" workspaces | done |

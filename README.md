@@ -115,7 +115,8 @@ The full map, with the DSH mechanism behind each row, is in [docs/DESIGN.md](doc
 - **The folder dialog.** macOS's own folder dialog can't show a server's folders, so with dsh-remote installed the app uses its in-app folder browser for every folder choice.
 - **Keys.** DSH on the host calls the models itself, so it needs their API keys. `setup` asks before copying them (to a file only you can read). A proxy that keeps them on your machine is planned.
 - **Not yet in the app for host sessions:** the file tree, the terminal, port previews and forking.
-- **DSH on the host runs with `nohup`.** It survives logout but not a reboot; `dsh-remote upgrade <alias>` starts it again. A systemd user service is planned.
+- **DSH on the host runs as a systemd user service** (`dsh-remote.service`, with linger): it restarts if it fails and starts at boot, without a login. Hosts without a systemd user manager fall back to `nohup`, which survives logout but not a reboot; `dsh-remote upgrade <alias>` starts it again there. The service carries the PATH an SSH session on the host has.
+- **`setup` and `upgrade` wait for running conversations.** Restarting DSH on the host would end them, so both refuse while one runs; `--force` restarts anyway.
 
 ## Development
 
