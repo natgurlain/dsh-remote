@@ -86,6 +86,8 @@ export class RemoteAgent {
   send(message: MessageLike, target: string): void { this.forward(message, target === 'next-step' ? 'steer' : 'queue') }
 
   private forward(message: MessageLike, mode: 'queue' | 'steer'): void {
+    // The host's own round driver runs a host conversation's goal; a round from this app's driver would run it twice.
+    if ((message.source as { kind?: unknown } | undefined)?.kind === 'goal') throw new Error('goal rounds of a host conversation run on the host')
     const content = Array.isArray(message.content) ? message.content : []
     void this.connection.request('session.prompt', {
       sessionId: this.id,

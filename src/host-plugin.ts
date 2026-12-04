@@ -95,6 +95,9 @@ export function isConversation(header: HeaderLike): boolean {
   return header.origin !== 'subagent'
 }
 
+/** Goal calls the app may make for a conversation (the round driver's own calls stay on the host). */
+const GOAL_METHODS: ReadonlySet<string> = new Set(['get', 'create', 'edit', 'pause', 'resume', 'complete', 'clear'])
+
 function json<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
@@ -203,6 +206,20 @@ export function apply(rawCtx: unknown, config: Config): void {
         if (typeof params.cwd !== 'string' || !isAbsolute(params.cwd)) throw new Error('cwd must be an absolute path on the host')
         const request = { cwd: params.cwd, ...(typeof params.agentPreset === 'string' ? { agentPreset: params.agentPreset } : {}) }
         return json(await controller().create!(request))
+      }
+      case 'goal.call': {
+        const method = params.method
+        if (typeof params.sessionId !== 'string' || typeof method !== 'string' || !GOAL_METHODS.has(method) || !Array.isArray(params.args)) throw new Error('sessionId, a goal method and args are required')
+        const goals = ctx.get('goals') as Record<string, (agent: unknown, ...args: unknown[]) => unknown> | undefined
+        if (goals === undefined) throw new Error('goals are not available on this host')
+        const agent = ctx.agents.get(params.sessionId)
+        if (agent === undefined) {
+          if (method === 'get') return null
+          throw new Error('this conversation is not loaded on the host yet; send it a message first')
+        }
+        const call = method === 'create' ? (goals.remoteExportCreate ?? goals.create) : goals[method]
+        if (call === undefined) throw new Error(`this host's goals have no ${method}`)
+        return json(await call.call(goals, agent, ...params.args) ?? null)
       }
       case 'session.upload': {
         if (typeof params.sessionId !== 'string' || typeof params.name !== 'string' || typeof params.data !== 'string') throw new Error('sessionId, name and data are required')

@@ -110,6 +110,20 @@ describe('mirror', () => {
     expect(s.log[2]).toEqual({ type: 'assistant/message', data: { n: 2 }, opts: { surfaceOp: 'append' } })
   })
 
+  it('declines writes into a mirror from anything but the host, so the next host event keeps its seq', async () => {
+    const { connection, sessions, host } = setup()
+    const logs: string[] = []
+    host.log = (m) => { logs.push(m) }
+    await connection.onConnected?.()
+    const s = sessions.get('s1')!
+    expect(s.append('session/title', { title: 'local guess' })).toBeUndefined()
+    s.append('session/title', { title: 'again' })
+    connection.push('session.event', { sessionId: 's1', event: event(2, 'assistant/message') })
+    expect(s.log.map((e) => e.type)).toEqual(['session/start', 'user/message', 'assistant/message'])
+    expect(logs.filter((m) => m.includes('not writing session/title'))).toHaveLength(1)
+    expect(logs.filter((m) => m.includes('differs'))).toEqual([])
+  })
+
   it('fills a gap from the host log instead of appending out of order', async () => {
     const { remote, connection, sessions } = setup()
     await connection.onConnected?.()
@@ -288,6 +302,70 @@ describe('router', () => {
     const content = await router.portable(host, 's', [{ type: 'text', text: 'see' }, { type: 'file', receiptId: 'img' }, { type: 'file', receiptId: 'doc' }])
     expect(content).toEqual([{ type: 'text', text: 'see' }, { type: 'image', mediaType: 'image/png', data: 'AA==', name: 'a.png' }, { type: 'file', receiptId: 'host-r1' }])
     expect(request).toHaveBeenCalledWith('session.upload', { sessionId: 's', name: 'notes.txt', data: 'aGk=' })
+  })
+})
+
+describe('this app\'s plugins and host conversations', () => {
+  const mirror = { owns: (id: string) => id === 'remote-1' } as never
+
+  it('keeps the title service from writing into a mirror', async () => {
+    const { Router } = await import('../src/router.ts')
+    const calls: string[] = []
+    class Titles {
+      onUserMessage(session: { id: string }) { calls.push(`user ${session.id}`); return 'local' }
+      onRequestHeader(session: { id: string }) { calls.push(`header ${session.id}`); return 'local' }
+    }
+    const titles = new Titles()
+    const router = new Router('/r', [{ alias: 'box', mirror, connection: { request: vi.fn() } as never }], () => undefined)
+    router.routeTitles(titles)
+    expect(titles.onUserMessage({ id: 'remote-1' })).toBeUndefined()
+    expect(titles.onRequestHeader({ id: 'remote-1' })).toBeUndefined()
+    expect(titles.onUserMessage({ id: 'local-1' })).toBe('local')
+    expect(calls).toEqual(['user local-1'])
+    router.dispose()
+    expect(titles.onRequestHeader({ id: 'remote-1' })).toBe('local')
+  })
+
+  it('sends goal changes to the host, reads the mirror, and never lets this app drive them', async () => {
+    const { Router } = await import('../src/router.ts')
+    const local: string[] = []
+    class Goals {
+      get(agent: { id: string }) { return { owner: agent.id } }
+      create(agent: { id: string }) { local.push(`create ${agent.id}`); return 'local' }
+      remoteExportCreate(agent: { id: string }) { local.push(`remote create ${agent.id}`); return 'local' }
+      edit(agent: { id: string }) { local.push(`edit ${agent.id}`); return 'local' }
+      pause(agent: { id: string }) { local.push(`pause ${agent.id}`); return 'local' }
+      resume() { return 'local' }
+      complete() { return 'local' }
+      clear() { return 'local' }
+      disarm(agent: { id: string }) { local.push(`disarm ${agent.id}`) }
+      block(agent: { id: string }) { local.push(`block ${agent.id}`) }
+    }
+    const goals = new Goals()
+    const request = vi.fn(async (_method: string, params: { method: string }) => ({ host: params.method }))
+    const router = new Router('/r', [{ alias: 'box', mirror, connection: { request } as never }], () => undefined)
+    router.routeGoals(goals)
+    const remote = { id: 'remote-1' }
+    expect(goals.get(remote)).toEqual({ owner: 'remote-1' })
+    expect(await (goals.edit as (...a: unknown[]) => unknown)(remote, { id: 'g', revision: 2 }, { objective: 'x' })).toEqual({ host: 'edit' })
+    expect(request).toHaveBeenCalledWith('goal.call', { sessionId: 'remote-1', method: 'edit', args: [{ id: 'g', revision: 2 }, { objective: 'x' }] })
+    expect(await (goals.remoteExportCreate as (...a: unknown[]) => unknown)(remote, { objective: 'y' })).toEqual({ host: 'create' })
+    goals.disarm(remote)
+    goals.block(remote)
+    expect(local).toEqual([])
+    expect(goals.pause({ id: 'local-1' })).toBe('local')
+    goals.disarm({ id: 'local-1' })
+    expect(local).toEqual(['pause local-1', 'disarm local-1'])
+    router.dispose()
+  })
+
+  it('refuses goal rounds on a host conversation\'s stand-in', async () => {
+    const { RemoteAgent } = await import('../src/remote-agent.ts')
+    const request = vi.fn(async () => null)
+    const agent = new RemoteAgent({ id: 'remote-1' } as never, { request } as never, false, () => undefined, {})
+    expect(() => { agent.followup({ content: [{ type: 'text', text: 'round' }], source: { kind: 'goal', round: 1 } }) }).toThrow('run on the host')
+    agent.followup({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } })
+    expect(request).toHaveBeenCalledTimes(1)
   })
 })
 

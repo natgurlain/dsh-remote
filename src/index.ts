@@ -157,6 +157,8 @@ export function apply(rawCtx: unknown, config: Config): void {
     when('fileReferences', (service: object) => { router.routeFileReferences(service) })
     when('workspaceChanges', (service: object) => { router.routeChanges(service) })
     when('terminalController', (service: object) => { router.routeTerminal(service) })
+    when('sessionTitle', (service: object) => { router.routeTitles(service) })
+    when('goals', (service: object) => { router.routeGoals(service) })
     return () => {
       for (const timer of timers) clearTimeout(timer)
       router.dispose()

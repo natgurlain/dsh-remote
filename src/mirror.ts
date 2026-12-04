@@ -87,6 +87,8 @@ export class Mirror {
   private readonly agentDetaches = new WeakMap<RemoteAgent, () => void>()
   /** Requests from the host on screen now, by id. */
   private readonly asking = new Map<string, AbortController>()
+  /** Set while the mirror itself appends a host event. */
+  private copying = false
 
   constructor(
     private readonly alias: string,
@@ -304,6 +306,7 @@ export class Mirror {
         meta: mirrorHeader(summary.header, placeholder),
         inheritedEventCount: log.inheritedEventCount,
       }, log.events.length)
+      this.guard(session)
       const detach = this.host.sessions.enter(session)
       this.host.sessions.announce(session)
       const agent = this.standIn(session, summary.running)
@@ -422,11 +425,42 @@ export class Mirror {
     this.host.onEvent?.(sessionId, event)
     try {
       const opts = surfaceOpts(event)
+      this.copying = true
       if (opts === undefined) session.append(event.type, event.data)
       else session.append(event.type, event.data, opts)
     } catch (error) {
       this.host.log(`${this.alias}: ${sessionId} event ${String(event.seq)} (${event.type}): ${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      this.copying = false
     }
+  }
+
+  /**
+   * A mirror's log is the host's, seq for seq, so only the mirror appends to
+   * it. Anything else here that writes into a host conversation (a plugin
+   * reacting to its events: titles, goals, reminders) would take the seq the
+   * host's next event needs, and the mirror would show a different
+   * conversation from then on. Such a write is declined (logged once per
+   * event type); the host's own plugins write their version into the host's
+   * log, and it arrives here from there.
+   */
+  private guard(session: LocalSession): void {
+    const append = session.append
+    const declined = new Set<string>()
+    const mirror = this
+    Object.defineProperty(session, 'append', {
+      configurable: true,
+      writable: true,
+      value: function (this: LocalSession, ...args: unknown[]): unknown {
+        if (mirror.copying) return Reflect.apply(append, this, args)
+        const type = String(args[0])
+        if (!declined.has(type)) {
+          declined.add(type)
+          mirror.host.log(`${mirror.alias}: ${session.id}: not writing ${type} here; the host's log is the record`)
+        }
+        return undefined
+      },
+    })
   }
 
   /** Re-read the host's log and append what the mirror is missing. */

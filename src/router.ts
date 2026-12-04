@@ -405,6 +405,60 @@ export class Router {
   }
 
   /** The terminal panel of a host conversation runs its shell on the host, in the conversation's folder. */
+  /**
+   * Keep this app's session titles off host conversations. The title service
+   * titles a session when it sees its first user message and request header;
+   * a mirror's events are the host's, so it would title it here too and
+   * write a fallback title and an LLM title request into the mirror, events
+   * the host's log does not have (every later seq would then be one off).
+   * The host titles its conversations; their titles arrive with its log.
+   */
+  routeTitles(service: object): void {
+    const proto = Object.getPrototypeOf(service) as object
+    const self = this
+    for (const hook of ['onUserMessage', 'onRequestHeader'] as const) {
+      this.patch(proto, hook, (original) => function (this: unknown, ...args: never[]) {
+        const session = args[0] as { id?: unknown } | undefined
+        if (self.ownerOf(session?.id) !== undefined) return undefined
+        return Reflect.apply(original, this, args)
+      })
+    }
+  }
+
+  /**
+   * Goals of host conversations live on the host: its round driver runs
+   * them and its log records them (the mirror shows them from there). The
+   * app's goal changes for a host conversation (the goal bar's edit, pause,
+   * resume, clear) go to the host; `get` reads the mirror, which carries the
+   * host's `goal/change` events. This app's round driver must not run them:
+   * the stand-in refuses its rounds, and its disarm or block of a stand-in is
+   * a no-op. Otherwise it queued extra rounds on the host and wrote
+   * `goal/change` events into the mirror that the host's log does not have.
+   * (`/goal` typed in the composer is a prompt, which runs on the host.)
+   */
+  routeGoals(service: object): void {
+    const proto = Object.getPrototypeOf(service) as object
+    const self = this
+    const forwarded = { create: 'create', remoteExportCreate: 'create', edit: 'edit', pause: 'pause', resume: 'resume', complete: 'complete', clear: 'clear' } as const
+    for (const [name, method] of Object.entries(forwarded)) {
+      if (typeof Reflect.get(proto, name) !== 'function') continue
+      this.patch(proto, name, (original) => function (this: unknown, ...args: never[]) {
+        const agent = args[0] as { id?: unknown } | undefined
+        const host = self.ownerOf(agent?.id)
+        if (host === undefined) return Reflect.apply(original, this, args)
+        return host.connection.request('goal.call', { sessionId: agent!.id as string, method, args: JSON.parse(JSON.stringify(args.slice(1))) as unknown[] })
+          .then((result) => result ?? undefined)
+      })
+    }
+    for (const name of ['disarm', 'block']) {
+      this.patch(proto, name, (original) => function (this: unknown, ...args: never[]) {
+        const agent = args[0] as { id?: unknown } | undefined
+        if (self.ownerOf(agent?.id) !== undefined) return undefined
+        return Reflect.apply(original, this, args)
+      })
+    }
+  }
+
   routeTerminal(controller: object): void {
     const proto = Object.getPrototypeOf(controller) as object
     const self = this

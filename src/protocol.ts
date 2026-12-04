@@ -58,6 +58,8 @@ export interface Methods {
   'session.cancel': { params: { sessionId: string }; result: unknown }
   'session.selectModel': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
   'session.fork': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
+  /** A goals-service call for a conversation's live agent on the host (`create`, `get`, `edit`, `pause`, `resume`, `complete`, `clear`). */
+  'goal.call': { params: { sessionId: string; method: string; args: unknown[] }; result: unknown }
   'session.updateQueue': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
   'session.rename': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
   /** Read one stored image of a host conversation (its history shows it). */
