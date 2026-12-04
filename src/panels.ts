@@ -113,11 +113,13 @@ export class TerminalHub {
   }
 }
 
+/** DSH's executable-not-found error, as its terminal controller recognises it (by name) and other callers (by code). */
 function notFound(message: string): Error {
-  const error = new Error(message)
-  error.name = 'SubprocessExecutableNotFoundError'
-  return error
+  return Object.assign(new Error(message), { name: 'SubprocessExecutableNotFoundError', code: 'SUBPROCESS_EXECUTABLE_NOT_FOUND' })
 }
+
+/** The host's not-found: its `code` (newer companions forward the name instead). */
+const NOT_FOUND_CODES = new Set(['SUBPROCESS_EXECUTABLE_NOT_FOUND', 'SubprocessExecutableNotFoundError'])
 
 /** A subprocess provider for the terminal panel whose terminals run on the host. */
 export class RemoteSubprocess {
@@ -131,7 +133,7 @@ export class RemoteSubprocess {
     try {
       return (await this.connection.request('term.which', { command })).path
     } catch (error) {
-      if ((error as { code?: unknown }).code === 'SubprocessExecutableNotFoundError') throw notFound(error instanceof Error ? error.message : String(error))
+      if (NOT_FOUND_CODES.has(String((error as { code?: unknown }).code))) throw notFound(error instanceof Error ? error.message : String(error))
       throw error
     }
   }

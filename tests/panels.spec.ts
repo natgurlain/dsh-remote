@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { parentOf, parseListening } from '../src/host-panels.ts'
+import { codeOf, parentOf, parseListening } from '../src/host-panels.ts'
 import { forwardSpec, PathMap, PortForwarder, RemoteSubprocess, TerminalHub } from '../src/panels.ts'
 import { fromWire, toWire } from '../src/protocol.ts'
 import { Router } from '../src/router.ts'
@@ -179,7 +179,8 @@ describe('terminals on the host', () => {
   it('fails the terminal when the connection drops, and reports a missing shell as DSH does', async () => {
     const connection = fakeConnection((method) => {
       if (method === 'term.spawn') return { terminalId: 't2', pid: 1 }
-      if (method === 'term.which') throw Object.assign(new Error('fish not found'), { code: 'SubprocessExecutableNotFoundError' })
+      // Shaped like DSH's SubprocessExecutableNotFoundError, sent with the code the host's companion takes from it.
+      if (method === 'term.which') throw Object.assign(new Error('fish not found'), { code: codeOf(Object.assign(new Error('x'), { name: 'SubprocessExecutableNotFoundError', code: 'SUBPROCESS_EXECUTABLE_NOT_FOUND' })) })
       return null
     })
     const hub = new TerminalHub(connection as never)

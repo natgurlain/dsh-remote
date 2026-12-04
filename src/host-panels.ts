@@ -46,7 +46,7 @@ export class CodedError extends Error {
   }
 }
 
-function codeOf(error: unknown): string | undefined {
+export function codeOf(error: unknown): string | undefined {
   if (error === null || typeof error !== 'object') return undefined
   const code = (error as { code?: unknown }).code
   if (typeof code === 'string') return code
