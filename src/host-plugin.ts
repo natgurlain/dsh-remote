@@ -212,10 +212,15 @@ export function apply(rawCtx: unknown, config: Config): void {
         if (typeof params.sessionId !== 'string' || typeof method !== 'string' || !GOAL_METHODS.has(method) || !Array.isArray(params.args)) throw new Error('sessionId, a goal method and args are required')
         const goals = ctx.get('goals') as Record<string, (agent: unknown, ...args: unknown[]) => unknown> | undefined
         if (goals === undefined) throw new Error('goals are not available on this host')
-        const agent = ctx.agents.get(params.sessionId)
+        let agent: unknown = ctx.agents.get(params.sessionId)
         if (agent === undefined) {
           if (method === 'get') return null
-          throw new Error('this conversation is not loaded on the host yet; send it a message first')
+          // Not loaded since the host started: load it the way opening it in the host's own UI does.
+          const agents = (controller() as unknown as { agents?: { resolveAgent?: (id: string) => Promise<{ agent: unknown } | { error: unknown }> } }).agents
+          const found = await agents?.resolveAgent?.(params.sessionId)
+          if (found === undefined) throw new Error('this conversation is not loaded on the host yet; send it a message first')
+          if ('error' in found) throw found.error instanceof Error ? found.error : new Error(String(found.error))
+          agent = found.agent
         }
         const call = method === 'create' ? (goals.remoteExportCreate ?? goals.create) : goals[method]
         if (call === undefined) throw new Error(`this host's goals have no ${method}`)
