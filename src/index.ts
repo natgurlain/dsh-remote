@@ -159,6 +159,7 @@ export function apply(rawCtx: unknown, config: Config): void {
     when('terminalController', (service: object) => { router.routeTerminal(service) })
     when('sessionTitle', (service: object) => { router.routeTitles(service) })
     when('goals', (service: object) => { router.routeGoals(service) })
+    when('commands', (service: object) => { router.routeCommands(service) })
     return () => {
       for (const timer of timers) clearTimeout(timer)
       router.dispose()

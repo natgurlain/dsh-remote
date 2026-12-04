@@ -60,6 +60,8 @@ export interface Methods {
   'session.fork': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
   /** A goals-service call for a conversation's live agent on the host (`create`, `get`, `edit`, `pause`, `resume`, `complete`, `clear`). */
   'goal.call': { params: { sessionId: string; method: string; args: unknown[] }; result: unknown }
+  /** Run one slash command (`/goal`, `/compact`, …) for a conversation on the host; its result as the app's command result. */
+  'command.execute': { params: { sessionId: string; line: string; attachments: unknown[] }; result: unknown }
   'session.updateQueue': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
   'session.rename': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
   /** Read one stored image of a host conversation (its history shows it). */
@@ -129,6 +131,8 @@ export interface Pushes {
   'agent.stream': { sessionId: string; frame: unknown }
   /** The host Agent's status changed. */
   'agent.status': { sessionId: string; status: string }
+  /** A goal's activation (armed or not) changed on the host; it lives only in the host's memory, not in the log. */
+  'goal.activation': { sessionId: string; goal?: { id: string; revision: number; activation: string } }
   /** The host asks the user: a tool approval or questions (also replayed to a client that subscribes later). */
   'interaction.request': InteractionRequest
   /** A pushed request ended on the host (turn stopped, timed out, answered there). */

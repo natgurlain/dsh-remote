@@ -434,11 +434,58 @@ export class Router {
    * the stand-in refuses its rounds, and its disarm or block of a stand-in is
    * a no-op. Otherwise it queued extra rounds on the host and wrote
    * `goal/change` events into the mirror that the host's log does not have.
-   * (`/goal` typed in the composer is a prompt, which runs on the host.)
+   *
+   * Activation (whether the goal may run rounds) is not in the log: it lives
+   * in the memory of the DSH that runs the goal. Here it stays "disarmed",
+   * so this app's driver never sees a goal it could drive, and the local
+   * service's own activation announcements for host conversations are
+   * dropped (they would say "disarmed" after every mirrored change). What
+   * the goal bar shows comes from the host instead: its activation changes
+   * are pushed, and every read here fetches the current one, each announced
+   * as the app's `goal/activation-changed`.
    */
   routeGoals(service: object): void {
     const proto = Object.getPrototypeOf(service) as object
     const self = this
+    const emit = (payload: unknown): void => { (service as { ctx?: { emit?(name: string, payload: unknown): void } }).ctx?.emit?.('goal/activation-changed', payload) }
+    const announce = (sessionId: string, goal: unknown): void => {
+      const g = goal as { id?: unknown; revision?: unknown; activation?: unknown } | null | undefined
+      emit(g === null || g === undefined || typeof g.id !== 'string'
+        ? { sessionId }
+        : { sessionId, goal: { id: g.id, revision: g.revision, activation: typeof g.activation === 'string' ? g.activation : 'disarmed' } })
+    }
+    const fetching = new Map<string, Promise<void>>()
+    const seen = new Set<string>()
+    const following = new WeakSet<RoutedHost>()
+    const follow = (host: RoutedHost): void => {
+      if (following.has(host)) return
+      following.add(host)
+      const off = host.connection.on('goal.activation', (data) => { if (host.mirror.owns(data.sessionId)) emit(data) })
+      const offState = host.connection.onState((state) => {
+        if (state === 'connected') for (const id of seen) if (host.mirror.owns(id)) refresh(host, id)
+      })
+      this.undo.push(off, offState)
+    }
+    const refresh = (host: RoutedHost, sessionId: string): void => {
+      follow(host)
+      if (fetching.has(sessionId) || host.connection.state !== 'connected') return
+      seen.add(sessionId)
+      fetching.set(sessionId, host.connection.request('goal.call', { sessionId, method: 'get', args: [] })
+        .then((goal) => { announce(sessionId, goal) })
+        .catch(() => undefined)
+        .finally(() => { fetching.delete(sessionId) }))
+    }
+    this.patch(proto, 'get', (original) => function (this: unknown, ...args: never[]) {
+      const agent = args[0] as { id?: unknown } | undefined
+      const host = self.ownerOf(agent?.id)
+      if (host !== undefined) refresh(host, agent!.id as string)
+      return Reflect.apply(original, this, args)
+    })
+    this.patch(proto, 'setActivation', (original) => function (this: unknown, ...args: never[]) {
+      const session = args[0] as { id?: unknown } | undefined
+      if (self.ownerOf(session?.id) !== undefined) return undefined
+      return Reflect.apply(original, this, args)
+    })
     const forwarded = { create: 'create', remoteExportCreate: 'create', edit: 'edit', pause: 'pause', resume: 'resume', complete: 'complete', clear: 'clear' } as const
     for (const [name, method] of Object.entries(forwarded)) {
       if (typeof Reflect.get(proto, name) !== 'function') continue
@@ -457,6 +504,27 @@ export class Router {
         return Reflect.apply(original, this, args)
       })
     }
+  }
+
+  /**
+   * Slash commands (`/goal`, `/compact`, …) of a host conversation run on the
+   * host, against its agent: run here they would act on the stand-in and
+   * write `command/run` into the mirror. Attachments go as the host admits
+   * them (see {@link portable}).
+   */
+  routeCommands(service: object): void {
+    const self = this
+    this.patch(Object.getPrototypeOf(service) as object, 'execute', (original) => function (this: unknown, ...args: never[]) {
+      const [agent, line, attachments] = args as unknown as [{ id?: unknown } | string | undefined, string, unknown[] | undefined]
+      const id = typeof agent === 'string' ? agent : agent?.id
+      const host = self.ownerOf(id)
+      if (host === undefined) return Reflect.apply(original, this, args)
+      const sessionId = id as string
+      return (async () => {
+        const portable = await self.portable(host, sessionId, attachments ?? [])
+        return (await host.connection.request('command.execute', { sessionId, line, attachments: portable })) ?? undefined
+      })()
+    })
   }
 
   routeTerminal(controller: object): void {

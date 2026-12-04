@@ -141,6 +141,17 @@ export function apply(rawCtx: unknown, config: Config): void {
     return service
   }
 
+  /** A conversation's live agent, loaded the way opening it in the host's own UI does when the host has not loaded it since it started. */
+  const liveAgent = async (sessionId: string): Promise<unknown> => {
+    const live = ctx.agents.get(sessionId)
+    if (live !== undefined) return live
+    const agents = (controller() as unknown as { agents?: { resolveAgent?: (id: string) => Promise<{ agent: unknown } | { error: unknown }> } }).agents
+    const found = await agents?.resolveAgent?.(sessionId)
+    if (found === undefined) throw new Error('this conversation is not loaded on the host yet; send it a message first')
+    if ('error' in found) throw found.error instanceof Error ? found.error : new Error(String(found.error))
+    return found.agent
+  }
+
   const push = (event: string, data: unknown): void => {
     const line = encode({ event, data })
     for (const client of clients) if (subscribed.has(client) && !client.destroyed) client.write(line)
@@ -212,19 +223,17 @@ export function apply(rawCtx: unknown, config: Config): void {
         if (typeof params.sessionId !== 'string' || typeof method !== 'string' || !GOAL_METHODS.has(method) || !Array.isArray(params.args)) throw new Error('sessionId, a goal method and args are required')
         const goals = ctx.get('goals') as Record<string, (agent: unknown, ...args: unknown[]) => unknown> | undefined
         if (goals === undefined) throw new Error('goals are not available on this host')
-        let agent: unknown = ctx.agents.get(params.sessionId)
-        if (agent === undefined) {
-          if (method === 'get') return null
-          // Not loaded since the host started: load it the way opening it in the host's own UI does.
-          const agents = (controller() as unknown as { agents?: { resolveAgent?: (id: string) => Promise<{ agent: unknown } | { error: unknown }> } }).agents
-          const found = await agents?.resolveAgent?.(params.sessionId)
-          if (found === undefined) throw new Error('this conversation is not loaded on the host yet; send it a message first')
-          if ('error' in found) throw found.error instanceof Error ? found.error : new Error(String(found.error))
-          agent = found.agent
-        }
+        if (method === 'get' && ctx.agents.get(params.sessionId) === undefined) return null
+        const agent = await liveAgent(params.sessionId)
         const call = method === 'create' ? (goals.remoteExportCreate ?? goals.create) : goals[method]
         if (call === undefined) throw new Error(`this host's goals have no ${method}`)
         return json(await call.call(goals, agent, ...params.args) ?? null)
+      }
+      case 'command.execute': {
+        if (typeof params.sessionId !== 'string' || typeof params.line !== 'string' || !Array.isArray(params.attachments)) throw new Error('sessionId, line and attachments are required')
+        const commands = ctx.get('commands') as { execute(agent: unknown, line: string, attachments: unknown[], signal: AbortSignal): Promise<unknown> } | undefined
+        if (commands === undefined) throw new Error('commands are not available on this host')
+        return json(await commands.execute(await liveAgent(params.sessionId), params.line, params.attachments, new AbortController().signal) ?? null)
       }
       case 'session.upload': {
         if (typeof params.sessionId !== 'string' || typeof params.name !== 'string' || typeof params.data !== 'string') throw new Error('sessionId, name and data are required')
@@ -349,6 +358,9 @@ export function apply(rawCtx: unknown, config: Config): void {
       ctx.on('agent/assistant-stream', ((payload: { agent: AgentLike; frame: unknown }) => {
         const session = payload.agent.session
         if (session !== undefined && conversationOf(session)) push('agent.stream', { sessionId: session.id, frame: json(payload.frame) })
+      }) as never),
+      ctx.on('goal/activation-changed', ((payload: { sessionId: string; goal?: unknown }) => {
+        push('goal.activation', json(payload))
       }) as never),
       ctx.on('agent/status', ((payload: { agent: AgentLike; status: unknown }) => {
         const session = payload.agent.session

@@ -343,7 +343,8 @@ describe('this app\'s plugins and host conversations', () => {
     }
     const goals = new Goals()
     const request = vi.fn(async (_method: string, params: { method: string }) => ({ host: params.method }))
-    const router = new Router('/r', [{ alias: 'box', mirror, connection: { request } as never }], () => undefined)
+    const connection = { state: 'connected', request, on: () => () => undefined, onState: () => () => undefined }
+    const router = new Router('/r', [{ alias: 'box', mirror, connection: connection as never }], () => undefined)
     router.routeGoals(goals)
     const remote = { id: 'remote-1' }
     expect(goals.get(remote)).toEqual({ owner: 'remote-1' })
@@ -356,6 +357,52 @@ describe('this app\'s plugins and host conversations', () => {
     expect(goals.pause({ id: 'local-1' })).toBe('local')
     goals.disarm({ id: 'local-1' })
     expect(local).toEqual(['pause local-1', 'disarm local-1'])
+    router.dispose()
+  })
+
+  it('shows the host\'s goal activation without arming this app\'s driver', async () => {
+    const { Router } = await import('../src/router.ts')
+    const emitted: unknown[] = []
+    const local: string[] = []
+    class Goals {
+      ctx = { emit: (_name: string, payload: unknown) => { emitted.push(payload) } }
+      get(agent: { id: string }) { return { id: 'g', revision: 2, activation: 'disarmed', owner: agent.id } }
+      setActivation(session: { id: string }, activation: string) { local.push(`${session.id} ${activation}`) }
+    }
+    const goals = new Goals()
+    const pushes = new Map<string, (data: unknown) => void>()
+    const states: Array<(state: string) => void> = []
+    const request = vi.fn(async () => ({ id: 'g', revision: 2, activation: 'armed', objective: 'x' }))
+    const connection = { state: 'connected', request, on: (event: string, listener: (data: unknown) => void) => { pushes.set(event, listener); return () => undefined }, onState: (l: (s: string) => void) => { states.push(l); return () => undefined } }
+    const router = new Router('/r', [{ alias: 'box', mirror, connection: connection as never }], () => undefined)
+    router.routeGoals(goals)
+    // The driver's read stays disarmed; the goal bar hears the host's activation.
+    expect(goals.get({ id: 'remote-1' }).activation).toBe('disarmed')
+    await vi.waitFor(() => { expect(emitted).toEqual([{ sessionId: 'remote-1', goal: { id: 'g', revision: 2, activation: 'armed' } }]) })
+    expect(request).toHaveBeenCalledWith('goal.call', { sessionId: 'remote-1', method: 'get', args: [] })
+    // The local service's "disarmed after a mirrored change" is dropped for host conversations only.
+    goals.setActivation({ id: 'remote-1' }, 'disarmed')
+    goals.setActivation({ id: 'local-1' }, 'armed')
+    expect(local).toEqual(['local-1 armed'])
+    pushes.get('goal.activation')!({ sessionId: 'remote-1', goal: { id: 'g', revision: 3, activation: 'disarmed' } })
+    expect(emitted.at(-1)).toEqual({ sessionId: 'remote-1', goal: { id: 'g', revision: 3, activation: 'disarmed' } })
+    // After a reconnect (the host restarted), the activation is read again.
+    states[0]!('connected')
+    await vi.waitFor(() => { expect(request).toHaveBeenCalledTimes(2) })
+    router.dispose()
+  })
+
+  it('runs a host conversation\'s slash commands on the host', async () => {
+    const { Router } = await import('../src/router.ts')
+    class Commands { async execute() { return 'local' } }
+    const commands = new Commands() as unknown as { execute(agent: unknown, line: string, attachments: unknown[], signal: AbortSignal): Promise<unknown> }
+    const request = vi.fn(async () => ({ commandId: 'c1', result: { kind: 'success', text: 'Goal resumed' } }))
+    const router = new Router('/r', [{ alias: 'box', mirror, connection: { request } as never }], () => undefined)
+    router.routeCommands(commands)
+    const signal = new AbortController().signal
+    expect(await commands.execute({ id: 'remote-1' }, '/goal resume', [], signal)).toEqual({ commandId: 'c1', result: { kind: 'success', text: 'Goal resumed' } })
+    expect(request).toHaveBeenCalledWith('command.execute', { sessionId: 'remote-1', line: '/goal resume', attachments: [] })
+    expect(await commands.execute({ id: 'local-1' }, '/goal', [], signal)).toBe('local')
     router.dispose()
   })
 
