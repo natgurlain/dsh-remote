@@ -151,7 +151,7 @@ async function setup(alias: string, options: SetupOptions): Promise<State> {
 
   // This machine: the ssh config the app's connection uses, and the host in the desktop plugin's config.
   await writeTunnelConfig(alias, stateDir(alias))
-  const patchFile = await addHostToProfile(dshHome(), options.appProfile ?? 'desktop', { alias, socket: companionSocket(layout) })
+  const patchFile = await addHostToProfile(dshHome(), options.appProfile ?? 'desktop', { alias, socket: companionSocket(layout), modelsFrom: fromProfile })
   step(`added ${alias} to the dsh-remote plugin in ${patchFile}`)
 
   // DSH on the host, (re)started so it serves the new version, settings, keys and companion.

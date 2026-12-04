@@ -14,6 +14,7 @@ import { createServer, type Server, type Socket } from 'node:net'
 import { hostname, homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { CodedError, HostPanels, listeningPorts } from './host-panels.ts'
+import { applyModels } from './model-sync.ts'
 import { InteractionAborted, InteractionRelay } from './interactions.ts'
 import { encode, FORWARDED, LineDecoder, PROTOCOL_VERSION, type Frame, type ListeningPort, type RemoteListing, type RemoteSessionSummary } from './protocol.ts'
 
@@ -166,6 +167,12 @@ export function apply(rawCtx: unknown, config: Config): void {
     const panel = await panels.handle(method, params, socket)
     if (panel !== undefined) return panel.result
     switch (method) {
+      case 'models.sync': {
+        const home = process.env.DSH_HOME
+        if (home === undefined || home === '') throw new Error('this DSH was not started by dsh-remote (no DSH_HOME)')
+        if (typeof params.patch !== 'string' || !Array.isArray(params.keys)) throw new Error('models.sync needs a patch and key names')
+        return applyModels(home, { socket: config.socket, version: config.dshVersion ?? 'unknown' }, params.patch, params.keys.filter((key): key is string => typeof key === 'string'))
+      }
       case 'hello':
         if (params.protocol !== PROTOCOL_VERSION) throw new Error(`protocol ${String(params.protocol)} is not supported here (this host speaks ${String(PROTOCOL_VERSION)}): run dsh-remote upgrade`)
         return { protocol: PROTOCOL_VERSION, dsh: config.dshVersion ?? 'unknown', home: homedir(), hostname: hostname() }

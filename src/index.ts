@@ -16,6 +16,7 @@ import { homedir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
 import { HostConnection } from './connection.ts'
 import { Mirror, type MirrorHost } from './mirror.ts'
+import { ModelSync } from './model-sync.ts'
 import { readFile } from 'node:fs/promises'
 import { Router, type ReceiptReader, type RoutedHost } from './router.ts'
 import { PortForwarder, TerminalHub } from './panels.ts'
@@ -28,6 +29,8 @@ export interface HostConfig {
   alias: string
   /** Absolute path of the companion's socket on the host (setup writes it). */
   socket: string
+  /** The profile here whose models the host follows; default `desktop`. */
+  modelsFrom?: string
 }
 
 export interface Config {
@@ -40,6 +43,7 @@ export const Config: z<Config> = z.object({
   hosts: z.array(z.object({
     alias: z.string().required(),
     socket: z.string().required(),
+    modelsFrom: z.string(),
   })).default([]),
   root: z.string(),
 }) as z<Config>
@@ -114,8 +118,13 @@ export function apply(rawCtx: unknown, config: Config): void {
       connection.onState((state) => {
         if (state === 'connected' && connection.hello !== undefined) router.noteHome(host.alias, connection.hello.home)
       })
+      // The host's models follow this machine's.
+      const stopModels = new ModelSync(host.alias, connection, process.env.DSH_HOME ?? join(homedir(), '.dsh'), host.modelsFrom ?? 'desktop',
+        (message) => { logger.info(message); file('info', message) },
+        (message) => { logger.warn(message); file('warn', message) }).start()
       connection.start()
       return () => {
+        stopModels()
         routed.splice(routed.indexOf(entry), 1)
         mirror.dispose()
         void connection.stop()

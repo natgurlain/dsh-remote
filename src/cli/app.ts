@@ -24,6 +24,8 @@ export const PLUGIN_NAME = '@natgurlain/dsh-remote'
 export interface AppHost {
   alias: string
   socket: string
+  /** The profile whose models the host follows. */
+  modelsFrom?: string
 }
 
 /** Patch text with `host` added to (or replaced in) the dsh-remote row's host list. */

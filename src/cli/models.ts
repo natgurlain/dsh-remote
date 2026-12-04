@@ -38,7 +38,7 @@ export interface ModelSetup {
 export async function readModelSetup(home: string, profile: string): Promise<ModelSetup> {
   const path = join(home, 'profiles', profile, 'cordis.patch.yml')
   const rows = existsSync(path) ? providerRows(parseEntries(await readFile(path, 'utf8'))) : []
-  const patch = `# Model settings copied from your DSH by dsh-remote setup; rerun it to refresh them.\n${rows.length === 0 ? '[]\n' : stringify(rows, { ...YAML_OPTIONS, lineWidth: 0 })}`
+  const patch = `# Model settings kept in step with your DSH by dsh-remote; change them there, not here.\n${rows.length === 0 ? '[]\n' : stringify(rows, { ...YAML_OPTIONS, lineWidth: 0 })}`
   return { rows, patch, keyNames: keyNames(rows) }
 }
 

@@ -87,6 +87,8 @@ export interface Methods {
   'term.resize': { params: { terminalId: string; cols: number; rows: number }; result: null }
   'term.activity': { params: { terminalId: string }; result: { state: string; revision: number } }
   'term.terminate': { params: { terminalId: string }; result: null }
+  /** Make the host's models those of this machine (model rows of a profile patch) and report the key names it lacks. */
+  'models.sync': { params: { patch: string; keys: string[] }; result: { changed: boolean; missingKeys: string[] } }
 }
 
 export const FILES_METHODS = ['read', 'readBytes', 'stat', 'list'] as const

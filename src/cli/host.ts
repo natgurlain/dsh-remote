@@ -20,6 +20,7 @@ import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { remote, remoteOk, run, shq, SSH_OPTIONS, upload } from './exec.ts'
 import { fetchNode } from './node-dist.ts'
+import { composeHostPatch } from '../model-sync.ts'
 import type { Preflight } from './preflight.ts'
 
 export interface HostLayout {
@@ -233,16 +234,7 @@ export function companionSocket(layout: HostLayout): string {
 
 /** The host profile's patch: the user's model rows plus the companion plugin row. */
 export function hostPatch(modelPatch: string, layout: HostLayout, version: string): string {
-  const companion = [
-    '- insert:',
-    '    - id: dsh-remote-host',
-    "      name: '@natgurlain/dsh-remote/host'",
-    '      config:',
-    `        socket: ${JSON.stringify(companionSocket(layout))}`,
-    `        dshVersion: ${JSON.stringify(version)}`,
-  ].join('\n')
-  const models = modelPatch.replace(/^\[\]\n?$/m, '').trimEnd()
-  return `${models}\n${companion}\n`
+  return composeHostPatch(modelPatch, companionSocket(layout), version)
 }
 
 /** Install this package (a packed tarball) into the host's `web` profile. */
