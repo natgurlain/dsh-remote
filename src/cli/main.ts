@@ -259,8 +259,20 @@ async function doctor(alias: string): Promise<boolean> {
     report(sandbox.code === 0, sandbox.code === 0 ? 'bubblewrap can confine commands' : `bubblewrap cannot confine commands: ${sandbox.stdout.trim() || 'not installed'}`)
   }
   const server = await serverState(alias, layout)
-  out(`· server on ${alias}: ${server.running ? `running (${server.version ?? '?'}, port ${String(server.port ?? '?')})` : 'stopped'}`)
-  out(`· tunnel here: ${await tunnelUp(alias, tunnelPaths(stateDir(alias))) ? 'up' : 'down'}`)
+  report(server.running, server.running ? `DSH runs on ${alias} (${server.version ?? '?'}, port ${String(server.port ?? '?')})` : `DSH is not running on ${alias}: run \`dsh-remote upgrade ${alias}\``)
+  if (server.running) {
+    if (server.service === true) {
+      const linger = (await remote(alias, 'loginctl show-user "$USER" -p Linger --value 2>/dev/null')).stdout.trim() === 'yes'
+      report(linger, linger ? `it runs as ${SERVICE} with linger: it starts at boot` : `it runs as ${SERVICE} without linger: it stops when you log out of ${alias} (loginctl enable-linger)`)
+    } else {
+      out(`· it runs with nohup: it survives logout, not a reboot (\`dsh-remote upgrade ${alias}\` moves it to a systemd user service where the host has one)`)
+    }
+    const running = await runningConversations(alias, layout)
+    report(running !== undefined, running === undefined
+      ? `the companion does not answer on ${companionSocket(layout)}: the app cannot reach ${alias}'s conversations`
+      : `the companion answers; ${String(running.length)} conversation${running.length === 1 ? '' : 's'} running`)
+  }
+  out(`· tunnel here (browser window only): ${await tunnelUp(alias, tunnelPaths(stateDir(alias))) ? 'up' : 'down'}`)
   return ok
 }
 
