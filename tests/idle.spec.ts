@@ -37,16 +37,17 @@ async function running(socket: string): Promise<unknown> {
 }
 
 describe('asking the host what runs', () => {
-  it('lists running top-level conversations, not idle ones or subagents', async () => {
+  it('lists running conversations and forks, not idle ones or subagents', async () => {
     const socket = await companion((frame) => ({
       id: frame.id,
       result: frame.method !== 'sessions.list' ? null : [
         { id: 'a', running: true, header: { cwd: '/w' } },
         { id: 'b', running: false, header: { cwd: '/w' } },
-        { id: 'c', running: true, header: { cwd: '/w', parentSession: 'a' } },
+        { id: 'c', running: true, header: { cwd: '/w', parentSession: 'a', origin: 'subagent' } },
+        { id: 'd', running: true, header: { cwd: '/f', parentSession: 'a' } },
       ],
     }))
-    expect(await running(socket)).toEqual([{ id: 'a', cwd: '/w' }])
+    expect(await running(socket)).toEqual([{ id: 'a', cwd: '/w' }, { id: 'd', cwd: '/f' }])
   })
 
   it('answers null when the companion is not there or errs', async () => {

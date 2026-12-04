@@ -86,9 +86,13 @@ interface Ctx {
 
 type Controller = Record<string, (request: unknown, signal?: AbortSignal) => unknown>
 
-/** A top-level conversation (subagents and SDK children have a parent; they are mirrored too, nested under it). */
+/**
+ * A conversation of its own, not a subagent. Subagents carry
+ * `origin: 'subagent'` and are mirrored nested under their parent; a fork
+ * also names its source as `parentSession` but is a conversation.
+ */
 export function isConversation(header: HeaderLike): boolean {
-  return header.parentSession === undefined || header.parentSession === null
+  return header.origin !== 'subagent'
 }
 
 function json<T>(value: T): T {
@@ -118,7 +122,9 @@ export function apply(rawCtx: unknown, config: Config): void {
     if (typeof id !== 'string') return undefined
     let current = id
     for (let depth = 0; depth < 16; depth++) {
-      const parent = ctx.sessions.get(current)?.header.parentSession
+      const header = ctx.sessions.get(current)?.header
+      // Only a subagent shows its requests in its parent's conversation; a fork has its own.
+      const parent = header?.origin === 'subagent' ? header.parentSession : undefined
       if (typeof parent !== 'string') return current
       current = parent
     }

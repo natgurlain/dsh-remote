@@ -143,9 +143,10 @@ describe('mirror', () => {
     expect(placeholderFor('/r', 'box', '/home/u/my proj')).toBe('/r/box/workspaces/home_u_my_proj')
   })
 
-  it('mirrors only top-level conversations', () => {
+  it('tells conversations from subagents by origin, so a fork is a conversation', () => {
     expect(isConversation({ id: 'a' })).toBe(true)
-    expect(isConversation({ id: 'b', parentSession: 'a' })).toBe(false)
+    expect(isConversation({ id: 'b', parentSession: 'a', origin: 'subagent' })).toBe(false)
+    expect(isConversation({ id: 'f', parentSession: 'a' })).toBe(true)
   })
 })
 
@@ -247,6 +248,34 @@ describe('router', () => {
     expect(await controller.cancel({ sessionId: 'remote-1' })).toEqual({ method: 'session.cancel', params: { sessionId: 'remote-1' } })
     router.dispose()
     expect(controller.prompt({ sessionId: 'remote-1' })).toEqual({ local: { sessionId: 'remote-1' } })
+  })
+
+  it('forks a host conversation on the host and mirrors the fork before the app opens it', async () => {
+    const { Router } = await import('../src/router.ts')
+    class Controller { fork() { return 'local' } }
+    const controller = new Controller() as unknown as { fork(request: unknown): Promise<unknown> }
+    const adopted: string[] = []
+    const request = vi.fn(async (method: string) => method === 'session.fork' ? { sessionId: 'remote-2' } : null)
+    const mirror = { owns: (id: string) => id === 'remote-1', adopt: async (id: string) => { adopted.push(id) } } as never
+    const router = new Router('/r', [{ alias: 'box', mirror, connection: { request } as never }], () => undefined)
+    router.routeSessions(controller)
+    expect(await controller.fork({ sessionId: 'remote-1', atSeq: 7 })).toEqual({ sessionId: 'remote-2' })
+    expect(request).toHaveBeenCalledWith('session.fork', { sessionId: 'remote-1', atSeq: 7 })
+    expect(adopted).toEqual(['remote-2'])
+    expect(await controller.fork({ sessionId: 'local-1' })).toBe('local')
+    router.dispose()
+  })
+
+  it('says why a host refuses a model it does not have', async () => {
+    const { Router } = await import('../src/router.ts')
+    class Controller { selectModel() { return 'local' } }
+    const controller = new Controller() as unknown as { selectModel(request: unknown): Promise<unknown> }
+    const request = vi.fn(async () => { throw new Error('Select an available model before sending a message.') })
+    const mirror = { owns: (id: string) => id === 'remote-1' } as never
+    const router = new Router('/r', [{ alias: 'box', mirror, connection: { request } as never }], () => undefined)
+    router.routeSessions(controller)
+    await expect(controller.selectModel({ sessionId: 'remote-1', provider: 'deepseek', model: 'V4' })).rejects.toThrow('box has no deepseek / V4')
+    router.dispose()
   })
 
   it('turns uploads staged here into what the host admits', async () => {

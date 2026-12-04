@@ -209,12 +209,17 @@ export class Mirror {
   /** Start a conversation in a host folder and mirror it before returning. */
   async createSession(remoteCwd: string, agentPreset?: string): Promise<{ sessionId: string; agentPreset?: string }> {
     const created = await this.connection.request('session.create', { cwd: remoteCwd, ...(agentPreset === undefined ? {} : { agentPreset }) })
-    const list = await this.connection.request('sessions.list', {})
-    const summary = list.find((item) => item.id === created.sessionId)
-    if (summary === undefined) throw new Error(`${this.alias} created ${created.sessionId} but does not list it`)
-    await this.ensure(summary)
-    if (!this.mirrors.has(created.sessionId)) throw new Error(`${created.sessionId} was created on ${this.alias} but could not be shown here`)
+    await this.adopt(created.sessionId)
     return created
+  }
+
+  /** Mirror a session the host just made (a new or forked conversation) before the app opens it. */
+  async adopt(sessionId: string): Promise<void> {
+    const list = await this.connection.request('sessions.list', {})
+    const summary = list.find((item) => item.id === sessionId)
+    if (summary === undefined) throw new Error(`${this.alias} created ${sessionId} but does not list it`)
+    await this.ensure(summary)
+    if (!this.mirrors.has(sessionId)) throw new Error(`${sessionId} was created on ${this.alias} but could not be shown here`)
   }
 
   get size(): number {
@@ -309,8 +314,8 @@ export class Mirror {
       this.host.log(`${this.alias}: cannot mirror ${summary.id}: ${error instanceof Error ? error.message : String(error)}`)
       return
     }
-    // A subagent shows inside its parent's conversation, not on its own in the sidebar.
-    if (typeof summary.header.parentSession === 'string') return
+    // A subagent shows inside its parent's conversation, not on its own in the sidebar (a fork does).
+    if (summary.header.origin === 'subagent') return
     // Group it under its workspace in the sidebar (its header's cwd is the placeholder, which the registry checks).
     try {
       if (workspace !== undefined) await this.group(workspace, summary.id)

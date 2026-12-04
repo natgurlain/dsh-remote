@@ -57,6 +57,7 @@ export interface Methods {
   'session.prompt': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
   'session.cancel': { params: { sessionId: string }; result: unknown }
   'session.selectModel': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
+  'session.fork': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
   'session.updateQueue': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
   'session.rename': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
   /** Read one stored image of a host conversation (its history shows it). */
@@ -102,7 +103,7 @@ export interface ListeningPort {
 }
 
 /** Session commands the companion passes to the host's `sessionController`. */
-export const FORWARDED = ['prompt', 'cancel', 'selectModel', 'updateQueue', 'rename', 'attachment'] as const
+export const FORWARDED = ['prompt', 'cancel', 'selectModel', 'updateQueue', 'rename', 'attachment', 'fork'] as const
 export type Forwarded = typeof FORWARDED[number]
 
 export interface RemoteListing {

@@ -176,14 +176,18 @@ export class Router {
         if (host === undefined) return Reflect.apply(original, this, args)
         const params = JSON.parse(JSON.stringify(request)) as { sessionId: string; content?: unknown }
         if (command === 'prompt') params.content = await self.portable(host, params.sessionId, params.content)
-        return host.connection.request(`session.${command}`, params as never)
+        let result: unknown
+        try {
+          result = await host.connection.request(`session.${command}`, params as never)
+        } catch (error) {
+          throw command === 'selectModel' ? modelError(host.alias, params, error) : error
+        }
+        // A fork is a new conversation on the host: mirror it before the app opens it.
+        const forked = (result as { sessionId?: unknown } | null)?.sessionId
+        if (command === 'fork' && typeof forked === 'string') await host.mirror.adopt(forked)
+        return result
       })
     }
-    this.patch(proto, 'fork', (original) => async function (this: unknown, ...args: never[]) {
-      const request = args[0] as { sessionId?: unknown } | undefined
-      if (self.ownerOf(request?.sessionId) !== undefined) throw new Error('forking an SSH conversation is not supported yet')
-      return Reflect.apply(original, this, args)
-    })
   }
 
   private registry: { get(id: string): { path: string } | undefined } | undefined
@@ -437,3 +441,16 @@ export type StagedLocal =
 
 /** Reads what the app staged for a session's prompt. */
 export type ReceiptReader = (sessionId: string, receiptId: string) => Promise<StagedLocal | undefined>
+
+/**
+ * The host refuses a model it does not have with DSH's generic "Select an
+ * available model". Its models follow this machine's model settings, but not
+ * providers that come from a sign-in here (the DeepSeek account).
+ */
+export function modelError(alias: string, selection: object, error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error)
+  if (!/available model/i.test(message)) return error instanceof Error ? error : new Error(message)
+  const { provider, model } = selection as { provider?: unknown; model?: unknown }
+  const which = `${String(provider)} / ${String(model)}`
+  return Object.assign(new Error(`${alias} has no ${which}. Its models follow your model settings here, but not models from a sign-in on this machine (such as the DeepSeek account); pick one of the others.`), { cause: error })
+}
