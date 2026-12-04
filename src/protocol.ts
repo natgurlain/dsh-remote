@@ -1,0 +1,209 @@
+/**
+ * The protocol between the desktop plugin (this machine) and the companion
+ * plugin inside DSH on the host: newline-delimited JSON over a Unix socket
+ * that the host's DSH serves and the desktop plugin reaches through its SSH
+ * master (`-L <local socket>:<host socket>`). No web port, token or cookie:
+ * only the user's own SSH login can reach the socket (mode 0600).
+ *
+ * Requests:  { id, method, params }      → { id, result } | { id, error }
+ * Pushes:    { event, data }             (after `subscribe`)
+ *
+ * @module @natgurlain/dsh-remote/protocol
+ */
+
+export const PROTOCOL_VERSION = 3
+
+/** One session as the list shows it (the host's header, as JSON). */
+export interface RemoteSessionSummary {
+  id: string
+  header: Record<string, unknown>
+  live: boolean
+  /** The host Agent is running a turn. */
+  running: boolean
+}
+
+export interface HelloResult {
+  protocol: number
+  /** DSH version on the host. */
+  dsh: string
+  /** Home directory on the host. */
+  home: string
+  hostname: string
+}
+
+export interface SessionLog {
+  /** The full header comes with `sessions.list`; DSH's log read carries none. */
+  header?: Record<string, unknown>
+  events: Array<Record<string, unknown>>
+  inheritedEventCount: number
+}
+
+export interface Methods {
+  hello: { params: { protocol: number }; result: HelloResult }
+  'sessions.list': { params: Record<string, never>; result: RemoteSessionSummary[] }
+  'session.read': { params: { sessionId: string }; result: SessionLog }
+  /** Start pushes: session list changes, every session's events, assistant stream frames, agent status. */
+  subscribe: { params: Record<string, never>; result: { subscribed: true } }
+  /** One folder level on the host, for choosing where to work (folders only). */
+  'fs.list': { params: { path?: string; hidden?: boolean }; result: RemoteListing }
+  /** Create one folder under an existing one on the host. */
+  'fs.mkdir': { params: { path: string; name: string }; result: { path: string } }
+  /**
+   * The host's own session commands (its `sessionController`), called as the
+   * app would call them locally: create a conversation in a host folder,
+   * prompt, stop, choose its model, edit its queue, rename it.
+   */
+  'session.create': { params: { cwd: string; agentPreset?: string }; result: { sessionId: string; agentPreset?: string } }
+  'session.prompt': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
+  'session.cancel': { params: { sessionId: string }; result: unknown }
+  'session.selectModel': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
+  'session.updateQueue': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
+  'session.rename': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
+  /** Read one stored image of a host conversation (its history shows it). */
+  'session.attachment': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
+  /** Stage a file for the next prompt of a host conversation; returns the host's receipt. */
+  'session.upload': { params: { sessionId: string; name: string; data: string }; result: { receiptId: string } }
+  /** The app's answer to a pushed `interaction.request`. */
+  'interaction.answer': { params: InteractionAnswer; result: { accepted: boolean } }
+  /**
+   * One call of the host's `workspaceFiles` for a host conversation (file
+   * tree, preview): `read`, `readBytes`, `stat` or `list`, with the
+   * arguments after the scope. Bytes travel as base64.
+   */
+  'files.call': { params: { sessionId: string; method: FilesMethod; args: unknown[] }; result: unknown }
+  /** Follow changes under one path (`workspaceFiles.changes`); frames come as `files.change` pushes. */
+  'files.watch': { params: { sessionId: string; path: string }; result: { watchId: string } }
+  'files.unwatch': { params: { watchId: string }; result: null }
+  /** Files and folders for an @-mention (`fileReferences.list` on the host). */
+  'files.references': { params: { sessionId: string; query: string }; result: Array<{ path: string; kind: string }> }
+  /** The changes view of a turn (`workspaceChanges` on the host). */
+  'changes.summary': { params: { sessionId: string; seq: number }; result: unknown }
+  'changes.diff': { params: { sessionId: string; seq: number; index: number }; result: unknown }
+  /** A terminal on the host: what the app's terminal panel needs from a subprocess provider. */
+  'term.environment': { params: Record<string, never>; result: { platform: string; defaultShell?: string } }
+  'term.which': { params: { command: string }; result: { path: string } }
+  'term.spawn': { params: { argv: string[]; cwd: string; cols: number; rows: number; terminalType: string; env?: Record<string, string> }; result: { terminalId: string; pid: number } }
+  'term.write': { params: { terminalId: string; data: string }; result: null }
+  'term.resize': { params: { terminalId: string; cols: number; rows: number }; result: null }
+  'term.activity': { params: { terminalId: string }; result: { state: string; revision: number } }
+  'term.terminate': { params: { terminalId: string }; result: null }
+}
+
+export const FILES_METHODS = ['read', 'readBytes', 'stat', 'list'] as const
+export type FilesMethod = typeof FILES_METHODS[number]
+
+/** A port the host listens on for this user (forwarded to the same port here). */
+export interface ListeningPort {
+  port: number
+  /** Address to reach it on the host: `127.0.0.1` or `::1`. */
+  address: string
+}
+
+/** Session commands the companion passes to the host's `sessionController`. */
+export const FORWARDED = ['prompt', 'cancel', 'selectModel', 'updateQueue', 'rename', 'attachment'] as const
+export type Forwarded = typeof FORWARDED[number]
+
+export interface RemoteListing {
+  path: string
+  /** Parent folder, absent at the root. */
+  parent?: string
+  home: string
+  entries: Array<{ name: string; path: string }>
+  /** The level had more folders than are listed. */
+  truncated?: boolean
+}
+
+export type MethodName = keyof Methods
+
+export interface Pushes {
+  /** A session appeared, ended or changed header on the host. */
+  'session.changed': { session: RemoteSessionSummary } | { removed: string }
+  /** One committed event, in order. */
+  'session.event': { sessionId: string; event: Record<string, unknown> }
+  /** One assistant stream frame of a running turn (not durable). */
+  'agent.stream': { sessionId: string; frame: unknown }
+  /** The host Agent's status changed. */
+  'agent.status': { sessionId: string; status: string }
+  /** The host asks the user: a tool approval or questions (also replayed to a client that subscribes later). */
+  'interaction.request': InteractionRequest
+  /** A pushed request ended on the host (turn stopped, timed out, answered there). */
+  'interaction.cancel': { id: string }
+  /** A `workspaceFiles.changes` frame of one watch (absolute paths are the host's); `end` closes it. */
+  'files.change': { watchId: string; frame: unknown }
+  'files.end': { watchId: string; error?: { message: string; code?: string } }
+  /** Terminal output (base64 bytes) and exit; sent only to the app that opened the terminal. */
+  'term.output': { terminalId: string; data: string }
+  'term.exit': { terminalId: string; exitCode: number | null; signal: string | null; error?: string }
+  /** The ports the user's processes listen on now (sent on subscribe and on every change). */
+  'ports.changed': { ports: ListeningPort[] }
+}
+
+/** One question as DSH asks it (`AskUserQuestionItem`). */
+export type QuestionItem = Record<string, unknown> & { id: string; question: string }
+
+export type InteractionRequest = {
+  id: string
+  /** The mirrored conversation that shows it (a subagent's request shows in its root conversation). */
+  sessionId: string
+} & (
+  | { kind: 'approval'; toolName: string; callId?: string; reason?: string; displayReason?: Record<string, string> }
+  | { kind: 'questions'; questions: QuestionItem[] }
+)
+
+export type InteractionAnswer =
+  | { id: string; outcome: 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable' }
+  | { id: string; answer: { answers: Array<{ id: string; selected: string[]; custom?: string }> } }
+  | { id: string; error: string }
+
+export type PushName = keyof Pushes
+
+export type Frame =
+  | { id: number; method: string; params: unknown }
+  | { id: number; result: unknown }
+  | { id: number; error: { message: string; code?: string } }
+  | { event: string; data: unknown }
+
+/** Split a byte stream into JSON frames (one per line). */
+export class LineDecoder {
+  private buffer = ''
+
+  push(chunk: string, onFrame: (frame: Frame) => void): void {
+    this.buffer += chunk
+    let end: number
+    while ((end = this.buffer.indexOf('\n')) !== -1) {
+      const line = this.buffer.slice(0, end).trim()
+      this.buffer = this.buffer.slice(end + 1)
+      if (line === '') continue
+      onFrame(JSON.parse(line) as Frame)
+    }
+  }
+}
+
+/** A value as JSON can carry it: byte arrays become `{ $bytes: <base64> }`. */
+export function toWire(value: unknown): unknown {
+  if (value instanceof Uint8Array) return { $bytes: Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64') }
+  if (Array.isArray(value)) return value.map(toWire)
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) if (item !== undefined) out[key] = toWire(item)
+    return out
+  }
+  return value
+}
+
+/** The inverse of {@link toWire}. */
+export function fromWire(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(fromWire)
+  if (value !== null && typeof value === 'object') {
+    const bytes = (value as { $bytes?: unknown }).$bytes
+    if (typeof bytes === 'string' && Object.keys(value).length === 1) return new Uint8Array(Buffer.from(bytes, 'base64'))
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) out[key] = fromWire(item)
+    return out
+  }
+  return value
+}
+
+export function encode(frame: Frame): string {
+  return `${JSON.stringify(frame)}\n`
+}

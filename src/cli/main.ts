@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 /**
- * `dsh-remote`: set up, check, upgrade and remove SSH hosts for DSH.
+ * `dsh-remote`: DeepSeek Harness on an SSH host, used from this machine, the
+ * way Claude Code's SSH sessions work. DSH runs on the host (agent, tools,
+ * search, terminals, sessions); this machine shows its interface in an app
+ * window through an SSH tunnel. Turns keep running when this machine sleeps.
  *
- *   dsh-remote setup <alias> [--workspace <dir>] [--template headless|web]
- *                            [--from-profile <name>] [--dsh-version <v>] [--dsh <cli>]
- *                            [--plugin <spec>] [--force]
- *   dsh-remote doctor <alias>
- *   dsh-remote upgrade <alias>
- *   dsh-remote remove <alias> --yes
+ *   dsh-remote setup <alias>   install DSH on the host and copy your model settings
+ *   dsh-remote open <alias>    start DSH there if needed and open its window here
+ *   dsh-remote status <alias>  what is running
+ *   dsh-remote stop <alias>    close the window's tunnel (--server also stops DSH there)
+ *   dsh-remote doctor <alias>  check everything
+ *   dsh-remote upgrade <alias> follow a new DSH version
+ *   dsh-remote remove <alias>  stop everything and forget the host
  *
  * @module @natgurlain/dsh-remote/cli
  */
@@ -15,168 +19,254 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline/promises'
 import { parseArgs } from 'node:util'
 import { VERSION } from '../version.ts'
-import { addPackages, createProfile, defaultConfig, dshHome, dshVersion, referenceDsh } from './dsh.ts'
-import { localRuntime } from './local-runtime.ts'
+import { dshHome, dshVersion, referenceDsh } from './dsh.ts'
 import { remote, shq } from './exec.ts'
+import {
+  companionSocket, hostDshVersion, hostKeyNames, hostLayout, hostPatch, installCompanion, installDsh, installNode, installPnpm, serverState, serverUrl,
+  startServer, stopServer, writeKeys, writeProfile,
+} from './host.ts'
+import { addHostToProfile, packSelf, removeHostFromProfile } from './app.ts'
+import { readKeys, readModelSetup } from './models.ts'
 import { assess, preflight } from './preflight.ts'
-import { buildPatch, findEntry, parseEntries, providerRows, readEntries, writePatch } from './profile.ts'
-import { installed, provision, runtimeLayout, type Manifest } from './provision.ts'
+import { startTunnel, stopTunnel, tunnelPaths, tunnelUp, writeTunnelConfig } from './tunnel.ts'
+import { openWindow } from './window.ts'
 
-const SSH_PACKAGES = ['@deepseek-ai/dsh-ssh', '@deepseek-ai/dsh-fs-ssh', '@deepseek-ai/dsh-subprocess-ssh', '@deepseek-ai/dsh-sandbox-ssh'] as const
-const STATE_FILE = 'dsh-remote.json'
+export const DEFAULT_PORT = 3940
 
 export interface State {
   alias: string
-  profile: string
+  /** DSH version installed on the host (the version of the DSH you run). */
+  version: string
+  /** Port of `dsh web` on the host, and of the tunnel here. */
+  port: number
+  /** Directory DSH starts in on the host. */
   workspace: string
-  template: 'headless' | 'web'
-  sourceProfile: string
-  plugin: string
-  dsh: string
-  manifest: Manifest
-}
-
-export function profileName(alias: string): string {
-  return `remote-${alias.replace(/[^A-Za-z0-9_-]+/g, '-')}`
+  /** Home directory on the host. */
+  home: string
+  /** Profile here whose model settings were copied. */
+  fromProfile: string
 }
 
 function validAlias(alias: string | undefined): string {
-  if (alias === undefined || !/^[a-zA-Z0-9][a-zA-Z0-9_.@-]*$/.test(alias)) throw new Error('give an OpenSSH host alias from your ssh config, e.g. `dsh-remote setup myserver`')
+  if (alias === undefined || !/^[a-zA-Z0-9][a-zA-Z0-9_.@-]*$/.test(alias)) throw new Error('give an OpenSSH host alias from your ssh config, e.g. `dsh-remote open myserver`')
   return alias
 }
 
 const out = (line = ''): void => { process.stdout.write(`${line}\n`) }
 const step = (line: string): void => { process.stderr.write(`· ${line}\n`) }
 
-async function readState(home: string, alias: string): Promise<State> {
-  const path = join(home, 'profiles', profileName(alias), STATE_FILE)
-  if (!existsSync(path)) throw new Error(`${alias} is not set up (no ${path}); run \`dsh-remote setup ${alias}\``)
+function stateDir(alias: string): string {
+  return join(dshHome(), 'remote', alias)
+}
+
+async function readState(alias: string): Promise<State> {
+  const path = join(stateDir(alias), 'state.json')
+  if (!existsSync(path)) throw new Error(`${alias} is not set up; run \`dsh-remote setup ${alias}\``)
   return JSON.parse(await readFile(path, 'utf8')) as State
+}
+
+async function writeState(state: State): Promise<void> {
+  await mkdir(stateDir(state.alias), { recursive: true, mode: 0o700 })
+  await writeFile(join(stateDir(state.alias), 'state.json'), `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
+}
+
+async function confirm(question: string): Promise<boolean> {
+  if (!process.stdin.isTTY) return false
+  const rl = createInterface({ input: process.stdin, output: process.stderr })
+  try {
+    return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim())
+  } finally {
+    rl.close()
+  }
 }
 
 interface SetupOptions {
   workspace?: string | undefined
-  template?: 'headless' | 'web' | undefined
-  sourceProfile?: string | undefined
-  /** A Node-based DSH CLI to use instead of installing one. */
-  dsh?: string | undefined
-  /** DSH version to install; default: the version of the DSH you run. */
+  port?: number | undefined
+  fromProfile?: string | undefined
   version?: string | undefined
-  plugin?: string | undefined
-  force?: boolean | undefined
-  recreate?: boolean | undefined
+  /** true: copy without asking; false: never copy; undefined: ask. */
+  copyKeys?: boolean | undefined
+  /** DSH profile here whose dsh-remote plugin gets the host (default desktop). */
+  appProfile?: string | undefined
+  /** Copy only these keys (default: every key the model settings name). */
+  keys?: string[] | undefined
 }
 
 async function setup(alias: string, options: SetupOptions): Promise<State> {
-  const home = dshHome()
-  const version = options.version ?? (options.dsh === undefined ? await dshVersion(referenceDsh()) : await dshVersion(options.dsh))
-  const cli = options.dsh ?? await localRuntime(home, version, step)
-  step(`DSH ${version} (${cli})`)
-
+  const version = options.version ?? await dshVersion(referenceDsh())
+  step(`DSH ${version} (the version you run here)`)
   step(`checking ${alias}`)
   const facts = await preflight(alias)
   const { errors, warnings } = assess(facts)
   for (const warning of warnings) process.stderr.write(`! ${warning}\n`)
   if (errors.length > 0) throw new Error(errors.join('\n'))
+  const layout = hostLayout(facts.home)
 
-  const manifest = await provision({ alias, preflight: facts, dshVersion: version, cacheDir: join(home, 'remote', 'cache'), force: options.force === true, log: step })
+  await installNode(alias, facts, layout, join(dshHome(), 'remote', 'cache'), step)
+  await installDsh(alias, layout, version, step)
+  await installPnpm(alias, layout, step)
+
+  const fromProfile = options.fromProfile ?? 'desktop'
+  const models = await readModelSetup(dshHome(), fromProfile)
+  if (models.rows.length === 0) process.stderr.write(`! no model settings found in your ${fromProfile} profile; DSH on ${alias} starts with its defaults\n`)
+  await writeProfile(alias, layout, version, hostPatch(models.patch, layout, version))
+  step(`copied your model settings from the ${fromProfile} profile`)
+  await installCompanion(alias, layout, version, await packSelf(), step)
+
+  // Keys: DSH on the host calls the models itself, so it needs the keys they use.
+  const onHost = new Set(await hostKeyNames(alias, layout))
+  const wanted = options.keys === undefined ? models.keyNames : models.keyNames.filter((name) => options.keys?.includes(name) === true)
+  const local = await readKeys(dshHome(), wanted)
+  const missing = wanted.filter((name) => !(name in local))
+  if (missing.length > 0) process.stderr.write(`! not stored here, so not copied: ${missing.join(', ')}\n`)
+  const toCopy = Object.keys(local)
+  if (toCopy.length > 0) {
+    const fresh = toCopy.some((name) => !onHost.has(name))
+    const question = `Copy ${toCopy.join(', ')} to ${alias} (${layout.env}, readable only by you)? DSH on ${alias} needs ${toCopy.length === 1 ? 'it' : 'them'} to call your models.`
+    const agreed = options.copyKeys ?? (fresh || onHost.size === 0 ? await confirm(question) : false)
+    if (agreed) {
+      await writeKeys(alias, layout, local)
+      step(`copied ${toCopy.join(', ')} to ${alias}`)
+    } else if (fresh) {
+      const absent = toCopy.filter((name) => !onHost.has(name))
+      const present = toCopy.filter((name) => onHost.has(name))
+      process.stderr.write(`! not copied: ${absent.join(', ')} (DSH on ${alias} cannot call the models that need ${absent.length === 1 ? 'it' : 'them'}; --copy-keys copies)${present.length > 0 ? `; already there: ${present.join(', ')}` : ''}\n`)
+    } else {
+      step(`keys already on ${alias} (${[...onHost].join(', ')}); --copy-keys refreshes them`)
+    }
+  }
 
   const workspace = options.workspace ?? facts.home
   if (!workspace.startsWith('/')) throw new Error('--workspace must be an absolute path on the host')
-  const check = await remote(alias, `test -d ${shq(workspace)}`)
-  if (check.code !== 0) throw new Error(`${workspace} is not a directory on ${alias}`)
+  if ((await remote(alias, `test -d ${shq(workspace)}`)).code !== 0) throw new Error(`${workspace} is not a directory on ${alias}`)
 
-  const profile = profileName(alias)
-  const profileDir = join(home, 'profiles', profile)
-  const template = options.template ?? 'headless'
-  if (!existsSync(profileDir) || options.recreate === true) {
-    step(`creating profile ${profile} from the ${template} template`)
-    await createProfile(cli, profile, template)
-  }
-  const plugin = options.plugin ?? `@natgurlain/dsh-remote@${VERSION}`
-  step(`installing the SSH providers (${version}) and ${plugin}`)
-  await addPackages(cli, profile, [...SSH_PACKAGES.map((name) => `${name}@${version}`), plugin])
+  let previous: State | undefined
+  try { previous = await readState(alias) } catch { previous = undefined }
+  const state: State = { alias, version, port: options.port ?? previous?.port ?? DEFAULT_PORT, workspace, home: facts.home, fromProfile }
+  await writeState(state)
 
-  const sourceProfile = options.sourceProfile ?? 'desktop'
-  const providers = providerRows(await readEntries(join(home, 'profiles', sourceProfile, 'cordis.patch.yml')))
-  const defaults = parseEntries(await defaultConfig(cli, profile))
-  const stateDir = join(home, 'remote', alias)
-  await mkdir(stateDir, { recursive: true, mode: 0o700 })
-  await writePatch(join(profileDir, 'cordis.patch.yml'), buildPatch({ alias, manifest, workspace, stateDir, defaults, providers }))
+  // This machine: the ssh config the app's connection uses, and the host in the desktop plugin's config.
+  await writeTunnelConfig(alias, stateDir(alias))
+  const patchFile = await addHostToProfile(dshHome(), options.appProfile ?? 'desktop', { alias, socket: companionSocket(layout) })
+  step(`added ${alias} to the dsh-remote plugin in ${patchFile}`)
 
-  const state: State = { alias, profile, workspace, template, sourceProfile, plugin, dsh: cli, manifest }
-  await writeFile(join(profileDir, STATE_FILE), `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
+  // DSH on the host, (re)started so it serves the new version, settings, keys and companion.
+  const server = await serverState(alias, layout)
+  if (server.running) await stopServer(alias, layout)
+  step(`starting DSH ${version} on ${alias}`)
+  await startServer(alias, layout, version, state.port, state.workspace)
   return state
 }
 
-function usage(state: State): void {
-  const cli = state.dsh.includes(' ') ? `"${state.dsh}"` : state.dsh
-  out(`${state.alias} is ready: profile ${state.profile}, workspace ${state.workspace}, DSH ${state.manifest.dshVersion}.`)
-  if (state.template === 'headless') out(`Run a task on ${state.alias}:\n  ${cli} ${state.profile} "run the tests"`)
-  else out(`Serve the web UI for ${state.alias} (experimental):\n  ${cli} ${state.profile} --port 3990`)
-  if (state.manifest.rg === undefined) out(`Install ripgrep on ${state.alias} for glob, grep and file search, then run \`dsh-remote upgrade ${state.alias}\`.`)
+async function open(alias: string, browser?: string): Promise<void> {
+  const state = await readState(alias)
+  const here = await dshVersion(referenceDsh()).catch(() => undefined)
+  if (here !== undefined && here !== state.version) process.stderr.write(`! your DSH is ${here}; ${alias} runs ${state.version}. \`dsh-remote upgrade ${alias}\` follows it.\n`)
+  const layout = hostLayout(state.home)
+  const server = await serverState(alias, layout)
+  if (server.running && (server.port !== state.port || server.version !== state.version)) {
+    step(`restarting DSH on ${alias} (it ran ${server.version ?? '?'} on port ${String(server.port ?? '?')})`)
+    await stopServer(alias, layout)
+  }
+  if (!server.running || server.port !== state.port || server.version !== state.version) {
+    step(`starting DSH ${state.version} on ${alias} in ${state.workspace}`)
+    await startServer(alias, layout, state.version, state.port, state.workspace)
+  } else {
+    step(`DSH is already running on ${alias}; reconnecting`)
+  }
+  const tunnel = await writeTunnelConfig(alias, stateDir(alias))
+  await startTunnel(alias, tunnel, state.port)
+  const url = await serverUrl(alias, layout, state.port)
+  const used = await openWindow(url, browser)
+  out(`DSH on ${alias} is open in ${used}. It keeps running there when you close the window or this machine sleeps;`)
+  out(`\`dsh-remote open ${alias}\` reconnects, \`dsh-remote stop ${alias} --server\` stops it.`)
+}
+
+async function status(alias: string): Promise<boolean> {
+  const state = await readState(alias)
+  const layout = hostLayout(state.home)
+  const server = await serverState(alias, layout)
+  const tunnel = await tunnelUp(alias, tunnelPaths(stateDir(alias)))
+  out(`${alias}: DSH ${state.version}, workspace ${state.workspace}, port ${String(state.port)}`)
+  out(`  server on ${alias}: ${server.running ? `running (pid ${String(server.pid)}${server.version === undefined ? '' : `, ${server.version}`})` : 'stopped'}`)
+  out(`  tunnel here:   ${tunnel ? `up (http://127.0.0.1:${String(state.port)})` : 'down'}`)
+  return server.running && tunnel
+}
+
+async function stop(alias: string, alsoServer: boolean): Promise<void> {
+  const state = await readState(alias)
+  const closed = await stopTunnel(alias, tunnelPaths(stateDir(alias)))
+  out(closed ? `closed the tunnel to ${alias}` : `no tunnel to ${alias} was open`)
+  if (alsoServer) {
+    const stopped = await stopServer(alias, hostLayout(state.home))
+    out(stopped ? `stopped DSH on ${alias}` : `DSH was not running on ${alias}`)
+  } else {
+    out(`DSH keeps running on ${alias}; add --server to stop it too`)
+  }
 }
 
 async function doctor(alias: string): Promise<boolean> {
-  const home = dshHome()
-  const state = await readState(home, alias)
+  const state = await readState(alias)
   let ok = true
   const report = (good: boolean, line: string): void => {
     if (!good) ok = false
     out(`${good ? '✓' : '✗'} ${line}`)
   }
-  const version = await dshVersion(state.dsh).catch(() => undefined)
-  report(version === state.manifest.dshVersion, version === state.manifest.dshVersion
-    ? `DSH ${version} for remote profiles (${state.dsh}) matches the installed helper`
-    : `the remote-profile DSH is ${version ?? 'not runnable'} but ${alias} was set up for ${state.manifest.dshVersion}: run \`dsh-remote upgrade ${alias}\``)
-  const reference = await dshVersion(referenceDsh()).catch(() => undefined)
-  if (reference !== undefined && reference !== state.manifest.dshVersion) out(`! your DSH is now ${reference}; run \`dsh-remote upgrade ${alias}\` to follow it`)
-
-  const profileDir = join(home, 'profiles', state.profile)
-  for (const name of SSH_PACKAGES) {
-    const path = join(profileDir, 'node_modules', name, 'package.json')
-    const installedVersion = existsSync(path) ? (JSON.parse(await readFile(path, 'utf8')) as { version?: string }).version : undefined
-    report(installedVersion === state.manifest.dshVersion, `${name} ${installedVersion ?? 'missing'} in ${state.profile}`)
-  }
-
-  const patch = await readEntries(join(profileDir, 'cordis.patch.yml'))
-  const row = patch.flatMap((entry) => entry.insert ?? []).find((entry) => entry.id === 'remote-ssh')
-  const config = row?.config as { helperHash?: string } | undefined
-  report(config?.helperHash === state.manifest.helperHash, 'profile patch points at the installed helper')
-  report(findEntry(patch, 'subprocess')?.disabled === true, 'local subprocess provider is disabled in the profile')
-
+  const here = await dshVersion(referenceDsh()).catch(() => undefined)
+  report(here === undefined || here === state.version, here === undefined
+    ? `no DSH found here; ${alias} runs ${state.version}`
+    : here === state.version ? `DSH ${here} here and on ${alias}` : `DSH is ${here} here but ${state.version} on ${alias}: run \`dsh-remote upgrade ${alias}\``)
   const facts = await preflight(alias).catch((error: unknown) => { report(false, error instanceof Error ? error.message : String(error)); return undefined })
   if (facts === undefined) return false
   report(true, `${alias} reachable (${facts.os}-${facts.arch}${facts.glibc === undefined ? '' : `, glibc ${facts.glibc}`})`)
-  const remoteManifest = await installed(alias, runtimeLayout(facts.home, state.manifest.dshVersion))
-  report(remoteManifest?.helperHash === state.manifest.helperHash && remoteManifest.bootstrapHash === state.manifest.bootstrapHash, remoteManifest === undefined
-    ? `runtime ${state.manifest.runtimeDir} is missing or changed on ${alias}: run \`dsh-remote upgrade ${alias}\``
-    : `runtime intact on ${alias} (Node ${remoteManifest.nodeVersion})`)
-  const workspace = await remote(alias, `test -d ${shq(state.workspace)}`)
-  report(workspace.code === 0, `workspace ${state.workspace}`)
-  report(facts.rg !== undefined, facts.rg === undefined ? 'ripgrep missing: glob, grep and file search fail' : `ripgrep ${facts.rg}`)
+  const layout = hostLayout(state.home)
+  const installed = await hostDshVersion(alias, layout, state.version)
+  report(installed === state.version, installed === state.version ? `DSH ${installed} installed on ${alias}` : `DSH ${state.version} is missing on ${alias}: run \`dsh-remote setup ${alias}\``)
+  const models = await readModelSetup(dshHome(), state.fromProfile)
+  const keys = new Set(await hostKeyNames(alias, layout))
+  const absent = models.keyNames.filter((name) => !keys.has(name))
+  report(absent.length === 0, absent.length === 0
+    ? `model keys on ${alias}: ${[...keys].join(', ') || '(none needed)'}`
+    : `missing on ${alias}: ${absent.join(', ')}; run \`dsh-remote setup ${alias} --copy-keys\``)
+  report((await remote(alias, `test -d ${shq(state.workspace)}`)).code === 0, `workspace ${state.workspace}`)
+  report(facts.rg !== undefined, facts.rg === undefined ? `ripgrep is not installed on ${alias}: glob, grep and file search fail` : `ripgrep ${facts.rg}`)
   if (facts.os === 'linux') {
     const sandbox = await remote(alias, 'bwrap --ro-bind / / --dev /dev --proc /proc true 2>&1')
     report(sandbox.code === 0, sandbox.code === 0 ? 'bubblewrap can confine commands' : `bubblewrap cannot confine commands: ${sandbox.stdout.trim() || 'not installed'}`)
   }
+  const server = await serverState(alias, layout)
+  out(`· server on ${alias}: ${server.running ? `running (${server.version ?? '?'}, port ${String(server.port ?? '?')})` : 'stopped'}`)
+  out(`· tunnel here: ${await tunnelUp(alias, tunnelPaths(stateDir(alias))) ? 'up' : 'down'}`)
   return ok
 }
 
 async function removeHost(alias: string, yes: boolean): Promise<void> {
-  const home = dshHome()
-  const state = await readState(home, alias)
-  const profileDir = join(home, 'profiles', state.profile)
+  const state = await readState(alias)
   if (!yes) {
-    out(`This deletes the profile ${profileDir}. Sessions in ${join(home, 'remote', alias)} are kept.`)
+    out(`This stops DSH on ${alias}, closes the tunnel and forgets ${alias} here (${stateDir(alias)}).`)
     out('Run again with --yes to confirm.')
     return
   }
-  await rm(profileDir, { recursive: true, force: true })
-  out(`Removed ${profileDir}. Sessions are kept in ${join(home, 'remote', alias)}.`)
-  out(`To delete the runtime on ${alias}: ssh ${alias} rm -rf ${shq(state.manifest.runtimeDir)}`)
+  await stopTunnel(alias, tunnelPaths(stateDir(alias)))
+  await stopServer(alias, hostLayout(state.home))
+  await removeHostFromProfile(dshHome(), 'desktop', alias)
+  await rm(stateDir(alias), { recursive: true, force: true })
+  out(`Forgot ${alias}. Its sessions stay on ${alias}; to delete everything there: ssh ${alias} rm -rf ${shq(hostLayout(state.home).base)}`)
 }
+
+const USAGE = [
+  'usage: dsh-remote setup <alias> [--workspace <dir>] [--port <n>] [--from-profile <name>] [--copy-keys | --no-copy-keys] [--keys A,B]',
+  '       dsh-remote open <alias> [--browser <name>]',
+  '       dsh-remote status <alias>',
+  '       dsh-remote stop <alias> [--server]',
+  '       dsh-remote doctor <alias>',
+  '       dsh-remote upgrade <alias>',
+  '       dsh-remote remove <alias> --yes',
+]
 
 export async function main(argv: readonly string[]): Promise<number> {
   const { positionals, values } = parseArgs({
@@ -184,12 +274,14 @@ export async function main(argv: readonly string[]): Promise<number> {
     allowPositionals: true,
     options: {
       workspace: { type: 'string' },
-      template: { type: 'string' },
+      port: { type: 'string' },
       'from-profile': { type: 'string' },
-      dsh: { type: 'string' },
       'dsh-version': { type: 'string' },
-      plugin: { type: 'string' },
-      force: { type: 'boolean' },
+      'copy-keys': { type: 'boolean' },
+      'no-copy-keys': { type: 'boolean' },
+      keys: { type: 'string' },
+      browser: { type: 'string' },
+      server: { type: 'boolean' },
       yes: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },
@@ -198,39 +290,38 @@ export async function main(argv: readonly string[]): Promise<number> {
   const [command, aliasArg] = positionals
   if (values.version === true) { out(VERSION); return 0 }
   if (values.help === true || command === undefined) {
-    out('usage: dsh-remote setup <alias> [--workspace <dir>] [--template headless|web] [--from-profile <name>] [--dsh-version <v>] [--dsh <cli>] [--plugin <spec>] [--force]')
-    out('       dsh-remote doctor <alias>')
-    out('       dsh-remote upgrade <alias>')
-    out('       dsh-remote remove <alias> --yes')
+    for (const line of USAGE) out(line)
     return values.help === true ? 0 : 1
   }
-  const template = values.template
-  if (template !== undefined && template !== 'headless' && template !== 'web') throw new Error('--template is headless or web')
+  const port = values.port === undefined ? undefined : Number(values.port)
+  if (port !== undefined && (!Number.isInteger(port) || port < 1024 || port > 65535)) throw new Error('--port is a number from 1024 to 65535')
+  const copyKeys = values['copy-keys'] === true ? true : values['no-copy-keys'] === true ? false : undefined
+  const keys = values.keys === undefined ? undefined : values.keys.split(',').map((name) => name.trim()).filter((name) => name !== '')
   switch (command) {
     case 'setup': {
-      const state = await setup(validAlias(aliasArg), { workspace: values.workspace, template, sourceProfile: values['from-profile'], dsh: values.dsh, version: values['dsh-version'], plugin: values.plugin, force: values.force })
-      usage(state)
-      return 0
-    }
-    case 'upgrade': {
       const alias = validAlias(aliasArg)
-      const previous = await readState(dshHome(), alias)
-      const version = values['dsh-version'] ?? await dshVersion(values.dsh ?? referenceDsh())
-      const state = await setup(alias, {
-        workspace: values.workspace ?? previous.workspace,
-        template: template ?? previous.template,
-        sourceProfile: values['from-profile'] ?? previous.sourceProfile,
-        dsh: values.dsh,
-        version,
-        plugin: values.plugin ?? previous.plugin,
-        force: values.force,
-        recreate: version !== previous.manifest.dshVersion,
-      })
-      usage(state)
+      await setup(alias, { workspace: values.workspace, port, fromProfile: values['from-profile'], version: values['dsh-version'], copyKeys, keys })
+      out(`${alias} is ready. Restart the DSH app: its conversations appear in the sidebar under "${alias} · …".`)
+      out(`(\`dsh-remote open ${alias}\` also opens the host's own DSH window.)`)
       return 0
     }
+    case 'open':
+      await open(validAlias(aliasArg), values.browser)
+      return 0
+    case 'status':
+      return await status(validAlias(aliasArg)) ? 0 : 1
+    case 'stop':
+      await stop(validAlias(aliasArg), values.server === true)
+      return 0
     case 'doctor':
       return await doctor(validAlias(aliasArg)) ? 0 : 1
+    case 'upgrade': {
+      const alias = validAlias(aliasArg)
+      const previous = await readState(alias)
+      await setup(alias, { workspace: values.workspace ?? previous.workspace, port: port ?? previous.port, fromProfile: values['from-profile'] ?? previous.fromProfile, version: values['dsh-version'], copyKeys, keys })
+      out(`${alias} follows your DSH now. Open it with:\n  dsh-remote open ${alias}`)
+      return 0
+    }
     case 'remove':
       await removeHost(validAlias(aliasArg), values.yes === true)
       return 0

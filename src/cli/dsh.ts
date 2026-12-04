@@ -1,8 +1,6 @@
 /**
- * Talking to a DSH CLI. The version of the remote runtime is taken from the
- * DSH the user runs (the desktop app's, else `dsh` on PATH); the profile is
- * then booted by the Node-based runtime from `local-runtime.ts`, because the
- * desktop app's Electron runtime cannot carry `dsh-ssh` streams.
+ * The DSH you run on this machine (the desktop app's, else `dsh` on PATH):
+ * its version is the one installed on the host.
  *
  * @module @natgurlain/dsh-remote/cli/dsh
  */
@@ -38,18 +36,4 @@ export async function dshVersion(cli: string): Promise<string> {
   const version = (await dsh(cli, ['--version'], 'dsh --version')).trim().split('\n').pop()?.trim() ?? ''
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/.test(version)) throw new Error(`could not read the DSH version from ${cli} (got "${version}")`)
   return version
-}
-
-/** Create (or recreate) a profile from a shipped template without booting it. */
-export async function createProfile(cli: string, profile: string, template: string): Promise<void> {
-  await dsh(cli, [profile, '--from-default-profile', template, '--dump-config'], `creating profile ${profile}`)
-}
-
-/** The profile's composed tree without its own patch layer. */
-export async function defaultConfig(cli: string, profile: string): Promise<string> {
-  return dsh(cli, [profile, '--dump-default-config'], `reading the ${profile} defaults`)
-}
-
-export async function addPackages(cli: string, profile: string, specs: readonly string[]): Promise<void> {
-  await dsh(cli, ['plugin', '--profile', profile, 'add', ...specs], `installing packages into ${profile}`)
 }

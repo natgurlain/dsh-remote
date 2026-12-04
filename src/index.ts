@@ -1,24 +1,156 @@
 /**
- * `@natgurlain/dsh-remote`: SSH remote work for DeepSeek Harness.
+ * `@natgurlain/dsh-remote`: work on SSH hosts from the DeepSeek Harness
+ * desktop app, the way Claude Code's SSH sessions work. Install it in the
+ * desktop profile; `dsh-remote setup <alias>` prepares each host (DSH and the
+ * companion plugin there) and adds it to this plugin's config.
  *
- * The Harness (UI, models, keys, sessions, other plugins) runs on this
- * machine; the execution world comes from an SSH host. A profile made by
- * `dsh-remote setup <alias>` disables the local providers and mounts four
- * rows: this package's connection (`ctx.ssh`, the default export here), the
- * stock `dsh-fs-ssh` and `dsh-sandbox-ssh`, and this package's subprocess
- * provider (`@natgurlain/dsh-remote/subprocess`).
- *
- * The workarounds over the stock providers: control commands ignore the
- * user's ssh config, glob/grep run the host's `rg`, and this machine's
- * `DSH_*` paths stay out of remote commands.
+ * For every configured host this plugin keeps one SSH connection and mirrors
+ * the host's conversations into the app's sidebar and Conversation UI.
  *
  * @module @natgurlain/dsh-remote
  */
 
-import { RemoteSshConnection } from './ssh.ts'
+import { appendFileSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { homedir } from 'node:os'
+import z from '@deepseek-ai/schemastery'
+import { HostConnection } from './connection.ts'
+import { Mirror, type MirrorHost } from './mirror.ts'
+import { readFile } from 'node:fs/promises'
+import { Router, type ReceiptReader, type RoutedHost } from './router.ts'
+import { PortForwarder, TerminalHub } from './panels.ts'
 
-export { canPatchControlCommand, controlArgs, RemoteSshConnection } from './ssh.ts'
-export { HOST_PATH_VARIABLES, isLocalRipgrep, remoteArgv, RemoteSubprocessRuntime, scrubEnv } from './subprocess.ts'
-export { VERSION } from './version.ts'
+export const name = 'dsh-remote'
+export const inject = ['sessions', 'workspaceRegistry', 'agents', 'sessionController']
 
-export default RemoteSshConnection
+export interface HostConfig {
+  /** OpenSSH host alias. */
+  alias: string
+  /** Absolute path of the companion's socket on the host (setup writes it). */
+  socket: string
+}
+
+export interface Config {
+  hosts: HostConfig[]
+  /** Where host state lives here; default `<DSH home>/remote`. */
+  root?: string
+}
+
+export const Config: z<Config> = z.object({
+  hosts: z.array(z.object({
+    alias: z.string().required(),
+    socket: z.string().required(),
+  })).default([]),
+  root: z.string(),
+}) as z<Config>
+
+interface Ctx {
+  sessions: MirrorHost['sessions']
+  get(name: string): unknown
+  emit(name: string, payload: unknown): void
+  effect(setup: () => () => void, label?: string): void
+  logger(name: string): { info(message: string): void; warn(message: string): void }
+}
+
+export function apply(rawCtx: unknown, config: Config): void {
+  const ctx = rawCtx as Ctx
+  const logger = ctx.logger('dsh-remote')
+  const root = config.root ?? join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'remote')
+  const routed: RoutedHost[] = []
+  // The app's own commands, routed to a host when they are about its conversations or folders.
+  // Uploads the app staged for a host conversation's prompt, read back from its attachment store.
+  const readReceipt: ReceiptReader = async (sessionId, receiptId) => {
+    const agent = (ctx.get('agents') as { get(id: string): unknown }).get(sessionId)
+    const uploads = ctx.get('fileUploads') as { resolve(agent: unknown, id: string): { type: 'file' | 'image'; attachment: { name?: string; mediaType?: string } } | undefined } | undefined
+    const attachments = ctx.get('attachments') as { imageHostPath(ref: unknown): string | undefined; fileHostPath(ref: unknown): string | undefined } | undefined
+    if (agent === undefined || uploads === undefined || attachments === undefined) return undefined
+    const staged = uploads.resolve(agent, receiptId)
+    if (staged === undefined) return undefined
+    const path = staged.type === 'image' ? attachments.imageHostPath(staged.attachment) : attachments.fileHostPath(staged.attachment)
+    if (path === undefined) return undefined
+    const data = (await readFile(path)).toString('base64')
+    return staged.type === 'image'
+      ? { kind: 'image', mediaType: staged.attachment.mediaType ?? 'image/png', data, ...(staged.attachment.name === undefined ? {} : { name: staged.attachment.name }) }
+      : { kind: 'file', name: staged.attachment.name ?? 'file', data }
+  }
+  const router = new Router(root, routed, (message) => { logger.warn(message) }, readReceipt)
+  for (const host of config.hosts) {
+    ctx.effect(() => {
+      const stateDir = join(root, host.alias)
+      // The app keeps no log files: each host gets its own, next to its state.
+      const file = (level: string, message: string): void => {
+        try {
+          mkdirSync(stateDir, { recursive: true, mode: 0o700 })
+          appendFileSync(join(stateDir, 'plugin.log'), `${new Date().toISOString()} ${level} ${message}\n`)
+        } catch { /* logging must never break the plugin */ }
+      }
+      file('info', `starting (${String(config.hosts.length)} host(s) configured)`)
+      const connection = new HostConnection({
+        alias: host.alias,
+        remoteSocket: host.socket,
+        stateDir,
+        sshConfig: join(stateDir, 'ssh_config'),
+        log: (message) => { logger.info(message); file('info', message) },
+        warn: (message) => { logger.warn(message); file('warn', message) },
+      })
+      const mirror = new Mirror(host.alias, root, connection, {
+        sessions: ctx.sessions,
+        workspaceRegistry: ctx.get('workspaceRegistry') as MirrorHost['workspaceRegistry'],
+        agents: ctx.get('agents') as MirrorHost['agents'],
+        emit: (name, payload) => { ctx.emit(name, payload) },
+        ask: async (request) => {
+          const questions = ctx.get('userQuestions') as { ask(request: unknown): Promise<never> } | undefined
+          if (questions === undefined) throw new Error('this app has no question cards')
+          return questions.ask(request)
+        },
+        ctx,
+        log: (message) => { logger.info(message); file('info', message) },
+        onEvent: (sessionId, event) => { router.noteEvent(host.alias, sessionId, event) },
+      })
+      const entry: RoutedHost = { alias: host.alias, mirror, connection, terminals: new TerminalHub(connection) }
+      // Previews: the host's listening ports on the same ports here.
+      new PortForwarder(host.alias, connection, (message) => { logger.info(message); file('info', message) })
+      routed.push(entry)
+      connection.onState((state) => {
+        if (state === 'connected' && connection.hello !== undefined) router.noteHome(host.alias, connection.hello.home)
+      })
+      connection.start()
+      return () => {
+        routed.splice(routed.indexOf(entry), 1)
+        mirror.dispose()
+        void connection.stop()
+      }
+    }, `dsh-remote: ${host.alias}`)
+  }
+
+  ctx.effect(() => {
+    router.routeSessions(ctx.get('sessionController') as object)
+    router.routeWorkspaces(ctx.get('workspaceRegistry') as object)
+    // Some services are mounted by their own loaders after boot: route each once it is there (all optional).
+    const timers = new Set<NodeJS.Timeout>()
+    const when = (service: string, route: (instance: never) => void): void => {
+      let tries = 0
+      const look = (): void => {
+        const instance = ctx.get(service)
+        if (instance !== undefined) {
+          try { route(instance as never) } catch (error) { logger.warn(`routing ${service}: ${error instanceof Error ? error.message : String(error)}`) }
+          return
+        }
+        if (++tries < 60) { const timer = setTimeout(() => { timers.delete(timer); look() }, 500); timers.add(timer) }
+        else logger.info(`${service} is not mounted; SSH conversations do without it`)
+      }
+      look()
+    }
+    when('directoryPicker', (picker: { capability(): { kind: string } }) => {
+      if (!router.routeFolderBrowser(picker, homedir())) logger.warn('the native folder dialog cannot show SSH folders; the in-app folder browser can')
+    })
+    when('workspaceFiles', (service: object) => { router.routeFiles(service) })
+    when('fileReferences', (service: object) => { router.routeFileReferences(service) })
+    when('workspaceChanges', (service: object) => { router.routeChanges(service) })
+    when('terminalController', (service: object) => { router.routeTerminal(service) })
+    return () => {
+      for (const timer of timers) clearTimeout(timer)
+      router.dispose()
+    }
+  }, 'dsh-remote: routes')
+}

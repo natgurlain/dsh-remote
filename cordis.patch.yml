@@ -1,0 +1,17 @@
+# dsh-remote: work on your SSH hosts from this DSH, the way Claude Code's SSH sessions work.
+# Hosts are added by `dsh-remote setup <alias>` (it fills in config.hosts in your profile's patch).
+- insert:
+    - id: dsh-remote
+      name: '@natgurlain/dsh-remote'
+      config:
+        hosts: []
+
+# Choose folders with the in-app folder browser: it lists your SSH hosts
+# ("SSH: <host>") next to this machine's folders, which the OS dialog cannot.
+- id: directory-picker
+  disabled: true
+- insert:
+    - id: directory-picker-browse
+      name: '@deepseek-ai/dsh-host-directory-picker-browse'
+    - id: directory-picker-browse-surface
+      name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'

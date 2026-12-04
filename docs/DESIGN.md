@@ -1,0 +1,92 @@
+# dsh-remote design
+
+Goal: work on another machine from the DeepSeek Harness desktop app the way Claude Code's SSH
+sessions work. Remote workspaces and sessions appear in the app's normal sidebar and open in the
+normal Conversation UI; the agent, its tools, search and terminals run on the remote host. Plugins
+only: nothing in DSH is changed.
+
+## Claude Code → DSH map
+
+What Claude Code's SSH sessions do, and how dsh-remote gives the same in DSH (plugins only).
+
+| Claude Code (SSH environment) | dsh-remote | State |
+|---|---|---|
+| Add an SSH host (host, user, key from `~/.ssh/config`) | `dsh-remote setup <alias>` installs DSH and the companion on the host, adds the host to the app | done (CLI); in-app "add host" is M5 |
+| Claude Code installed and run on the host | DSH runs on the host (`dsh web`, nohup); the companion plugin serves the app over a 0600 Unix socket | done; systemd + linger is M5 |
+| Pick a folder on the host | In-app folder browser lists **SSH: <host>** above this machine's folders; browse, create folders, open | done |
+| Session runs in that host folder | New session in a host workspace is created on the host; its agent, tools, shell and files are the host's | done |
+| Sessions listed in the app, grouped by folder | Host conversations mirrored live into the sidebar under "<host> · <folder>" workspaces | done |
+| Full transcript, live streaming, running state | Full host log restored; events, assistant stream and status pushed; stop button and spinner via a stand-in Agent | done |
+| Prompt, queue, steer, stop, model choice, rename | The app's session commands are routed to the host's session controller | done |
+| Permission prompts and questions answered in the app | Host approvals and ask-user questions claimed by the companion (prepended `approval/request` / `user-questions/request` listeners) and shown with DSH's own cards through `userQuestions.ask` on the stand-in Agent; replayed after a reconnect, withdrawn when the host turn ends | done |
+| Diff / file view, terminal, previews of host ports | File tree and search, terminal, port forwards on demand | M4 |
+| Attachments (images, files) in prompts | Images inline; staged files read from the app's attachment store and re-staged on the host; history images read from the host | done |
+| Reconnect after sleep or network loss | One SSH master per host, reconnects forever (1 s → 30 s), catches up from the host log | done |
+| Your account / keys | Keys copied only with consent today; a key proxy that keeps them on this machine is M5 | partial |
+
+## Shape
+
+```
+DSH desktop app (this machine)                          SSH host
+┌───────────────────────────────────────────┐          ┌────────────────────────────────────┐
+│ @natgurlain/dsh-remote (desktop profile)  │          │ dsh web (service, survives logout) │
+│  connection: one OpenSSH master per host  │══ssh═════│  @natgurlain/dsh-remote/host       │
+│    forwards: dsh web, key proxy (-R sock) │          │   push feed: session list + events │
+│  remote client: RPC + /api/remote.mux     │          │   key-proxy client → models        │
+│  mirror: stand-in Session + Agent per     │          │  sessions, tools, rg, PTY, sandbox │
+│    remote session (native UI renders it)  │          └────────────────────────────────────┘
+│  panels: file tree, terminal routed per   │
+│    session; port forwards on demand       │
+│  UI: hosts in sidebar, status, add host   │
+└───────────────────────────────────────────┘
+```
+
+## Mechanisms (DSH 0.2.2-rc.5, verified in source unless marked)
+
+- **Wire.** Unary RPC is `POST /api/<ns>/<method>` with `{type:'client-request',rpcId,method,payload}`;
+  streams (session follow, projections, terminal, file changes, `$events`) share one WebSocket mux at
+  `/api/remote.mux`. A second program joins as an API client through `GET /connect?token=…&interactions=answer`
+  (cookie), and only such clients receive approval and question waterfalls.
+- **Mirror.** `ctx.sessions.prepare(id, { eventState: 'detached', seed, meta: { cwd } })` + `enter` +
+  `announce` restores the remote log with its own seq numbers; live events go in with `Session.append`.
+  DSH's Session constructor ends every restored log with a local `session/end-seed` resume marker;
+  in a mirror that marker would take the seq of the host's next event (which the mirror then skips,
+  and every seq the host's events carry points one event off), so the mirror declines exactly that
+  append during its own `prepare` call and checks that its log ends where the host's does. Pushes
+  that arrive while a mirror loads trigger a catch-up once it is ready.
+  A stand-in Agent registered with `ctx.agents.register` makes the session controller route
+  `prompt`/`steer` (followup/steer), `cancel`, `model.select` and inbox edits to it; the stand-in
+  forwards each to the remote. Assistant chunks are re-emitted as `agent/assistant-stream`, the
+  running state as `agent/status`. The local agent loop never runs for a mirrored session.
+- **Approvals and questions.** Received as an answering client, re-emitted as waterfalls scoped to the
+  stand-in Agent, answered locally, returned to the remote.
+- **Panels.** Terminal: per session through the stand-in Agent's ctx (subprocess provider backed by the
+  remote). File tree: its unary calls intercepted in the `connection/request` waterfall for mirrored
+  sessions; live refresh from the remote's change feed.
+- **Workspaces.** A Workspace needs a local directory, so each remote workspace gets a placeholder
+  directory under `~/.dsh/remote/<host>/workspaces/`.
+
+## Better than the prior art (dsh-waypoint)
+
+| | dsh-waypoint | dsh-remote |
+|---|---|---|
+| SSH | a new connection per probe, tunnel and forward | one multiplexed master per host |
+| Updates | polling 1.5 s for idle sessions, list every ~6 s | pushed for every session and the list |
+| History | last 2,000 events | full history, paged on demand |
+| Reconnect | gives up after 3 attempts | backs off forever, shows its state |
+| State after restart | approvals, questions, ports lost | kept on both sides and replayed |
+| API key | on the remote disk by default | stays on this machine (proxy over the SSH master) |
+| Service | systemd --user without linger | systemd --user with linger, nohup fallback |
+| DSH coupling | ~15 services monkey-patched, exact rc pins | one adapter layer, every seam checked at startup |
+| Terminal | one HTTP POST per keystroke | streamed over the mux |
+
+## Milestones
+
+1. **M1, read-only mirror.** Remote sessions in the sidebar, full transcript, live streaming.
+2. **M2, act.** Prompt, steer, stop, model choice, new remote sessions from the app.
+3. **M3, interactions.** Approvals and ask-user questions answered in the app.
+4. **M4, panels.** File tree and search, terminal, dev-server previews via port forwards.
+5. **M5, operations.** Key proxy, service with linger, add-host UI, status, reconnect, doctor, upgrade.
+6. **M6, ship.** Tests, docs, release.
+
+Each milestone is used against a real host before the next starts.

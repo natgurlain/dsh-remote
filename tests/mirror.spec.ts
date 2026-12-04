@@ -1,0 +1,394 @@
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { withHost, withoutHost } from '../src/cli/app.ts'
+import { companionSocket, hostLayout, hostPatch } from '../src/cli/host.ts'
+import { isConversation } from '../src/host-plugin.ts'
+import { Mirror, mirrorHeader, placeholderFor, type MirrorHost } from '../src/mirror.ts'
+import { encode, LineDecoder, type Frame, type RemoteSessionSummary } from '../src/protocol.ts'
+
+type Listener = (data: never) => void
+
+/** A connection double: answers requests from a fake host, lets tests push events. */
+function fakeConnection(remote: Map<string, { header: Record<string, unknown>; events: Array<Record<string, unknown>> }>) {
+  const listeners = new Map<string, Set<Listener>>()
+  const connection = {
+    onConnected: undefined as undefined | (() => Promise<void>),
+    on(event: string, listener: Listener) {
+      const set = listeners.get(event) ?? new Set()
+      set.add(listener)
+      listeners.set(event, set)
+      return () => { set.delete(listener) }
+    },
+    request: vi.fn(async (method: string, params: { sessionId?: string }) => {
+      if (method === 'sessions.list') return [...remote.values()].map((s): RemoteSessionSummary => ({ id: s.header.id as string, header: s.header, live: true, running: false }))
+      if (method === 'session.read') {
+        const s = remote.get(params.sessionId as string)
+        if (s === undefined) throw new Error('not found')
+        return { events: [...s.events], inheritedEventCount: 0 }
+      }
+      throw new Error(`unexpected ${method}`)
+    }),
+    push(event: string, data: unknown) { for (const l of listeners.get(event) ?? []) l(data as never) },
+    onState(_listener: (state: string) => void) { return () => undefined },
+  }
+  return connection
+}
+
+/** A session store double with the seq = log length contract. */
+/** Like DSH's Session: restoring a seed appends a local resume marker unless the seed ends with one. */
+class FakeSession {
+  log: Array<{ type: string; data: unknown; opts?: unknown }>
+  constructor(readonly id: string, readonly header: unknown, seed: Array<{ type: string; data: unknown }>) {
+    this.log = seed.map((e) => ({ type: e.type, data: e.data }))
+    if (this.log.at(-1)?.type !== 'session/end-seed') this.append('session/end-seed', {})
+  }
+  get seq() { return this.log.length }
+  eventAt(seq: number) { return this.log[seq] }
+  append(type: string, data: unknown, opts?: unknown) { this.log.push({ type, data, opts }); return {} }
+}
+
+function fakeStore() {
+  const sessions = new Map<string, FakeSession>()
+  const workspace = { attachSession: vi.fn(async (id: string) => { if (!sessions.has(id)) throw new Error('not live') }) }
+  const host: MirrorHost & { created: string[] } = {
+    created: [],
+    sessions: {
+      get: (id) => sessions.get(id),
+      prepare: (id, options) => {
+        const o = options as { seed: Array<{ type: string; data: unknown }>; meta: unknown }
+        return new FakeSession(id, o.meta, o.seed) as never
+      },
+      enter: (session) => { sessions.set(session.id, session as never); return () => { sessions.delete(session.id) } },
+      announce: (session) => { host.created.push(session.id) },
+    },
+    workspaceRegistry: { create: vi.fn(async () => workspace) },
+    log: () => undefined,
+  }
+  return { host, sessions, workspace }
+}
+
+const event = (seq: number, type = 'user/message', extra: Record<string, unknown> = {}) => ({ seq, time: 1, type, data: { n: seq }, ...extra })
+
+describe('mirror', () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-remote-mirror-'))
+
+  function setup() {
+    const remote = new Map([['s1', { header: { id: 's1', cwd: '/home/u/proj', version: 4 }, events: [event(0, 'session/start'), event(1)] }]])
+    const connection = fakeConnection(remote)
+    const { host, sessions, workspace } = fakeStore()
+    const mirror = new Mirror('box', root, connection as never, host)
+    return { remote, connection, host, sessions, workspace, mirror }
+  }
+
+  it('restores every conversation on connect, in a placeholder workspace', async () => {
+    const { connection, host, sessions } = setup()
+    await connection.onConnected?.()
+    expect(host.created).toEqual(['s1'])
+    const s = sessions.get('s1')!
+    expect(s.log.map((e) => e.type)).toEqual(['session/start', 'user/message'])
+    expect((s.header as { cwd: string }).cwd).toBe(placeholderFor(root, 'box', '/home/u/proj'))
+    expect(host.workspaceRegistry!.create).toHaveBeenCalledWith(placeholderFor(root, 'box', '/home/u/proj'), 'box · proj')
+  })
+
+  it('groups each mirror under its workspace once it is live', async () => {
+    const { connection, workspace, remote } = setup()
+    remote.set('s2', { header: { id: 's2', cwd: '/home/u/proj' }, events: [event(0, 'session/start')] })
+    await connection.onConnected?.()
+    expect(workspace.attachSession.mock.calls.map((c) => c[0])).toEqual(['s1', 's2'])
+    await expect(workspace.attachSession.mock.results[0]!.value).resolves.toBeUndefined()
+  })
+
+  it('appends pushed events in order, with their surface metadata, and ignores duplicates', async () => {
+    const { connection, sessions } = setup()
+    await connection.onConnected?.()
+    connection.push('session.event', { sessionId: 's1', event: event(2, 'assistant/message', { surfaceOp: 'append' }) })
+    connection.push('session.event', { sessionId: 's1', event: event(1) })
+    const s = sessions.get('s1')!
+    expect(s.log.length).toBe(3)
+    expect(s.log[2]).toEqual({ type: 'assistant/message', data: { n: 2 }, opts: { surfaceOp: 'append' } })
+  })
+
+  it('fills a gap from the host log instead of appending out of order', async () => {
+    const { remote, connection, sessions } = setup()
+    await connection.onConnected?.()
+    remote.get('s1')!.events.push(event(2), event(3))
+    connection.push('session.event', { sessionId: 's1', event: event(3) })
+    await vi.waitFor(() => { expect(sessions.get('s1')!.log.length).toBe(4) })
+    expect(sessions.get('s1')!.log.map((e) => (e.data as { n: number }).n)).toEqual([0, 1, 2, 3])
+  })
+
+  it('catches up after a reconnect and mirrors conversations created meanwhile', async () => {
+    const { remote, connection, sessions, host } = setup()
+    await connection.onConnected?.()
+    remote.get('s1')!.events.push(event(2))
+    remote.set('s2', { header: { id: 's2', cwd: '/srv/app' }, events: [event(0, 'session/start')] })
+    await connection.onConnected?.()
+    expect(sessions.get('s1')!.log.length).toBe(3)
+    expect(host.created).toEqual(['s1', 's2'])
+  })
+
+  it('never takes over a session id that already exists here', async () => {
+    const { connection, sessions, host } = setup()
+    sessions.set('s1', { id: 's1', seq: 0, header: {}, log: [] } as never)
+    await connection.onConnected?.()
+    expect(host.created).toEqual([])
+  })
+
+  it('keeps the host header, with the placeholder as working directory', () => {
+    expect(mirrorHeader({ id: 's', cwd: '/x', createdAt: 5 }, '/p')).toEqual({ version: 4, id: 's', cwd: '/p', createdAt: 5 })
+    expect(mirrorHeader({ version: 5, id: 's' }, '/p')).toEqual({ version: 5, id: 's', cwd: '/p' })
+    expect(placeholderFor('/r', 'box', '/')).toBe('/r/box/workspaces/root')
+    expect(placeholderFor('/r', 'box', '/home/u/my proj')).toBe('/r/box/workspaces/home_u_my_proj')
+  })
+
+  it('mirrors only top-level conversations', () => {
+    expect(isConversation({ id: 'a' })).toBe(true)
+    expect(isConversation({ id: 'b', parentSession: 'a' })).toBe(false)
+  })
+})
+
+describe('protocol framing', () => {
+  it('splits frames across chunks', () => {
+    const frames: Frame[] = []
+    const decoder = new LineDecoder()
+    const text = encode({ id: 1, result: { a: 1 } }) + encode({ event: 'x', data: 2 })
+    decoder.push(text.slice(0, 7), (f) => frames.push(f))
+    decoder.push(text.slice(7), (f) => frames.push(f))
+    expect(frames).toEqual([{ id: 1, result: { a: 1 } }, { event: 'x', data: 2 }])
+  })
+})
+
+describe('setup files', () => {
+  it('adds a host to the desktop patch, keeping comments and other rows', () => {
+    const text = '# my settings\n- id: ui-chat\n  config:\n    mode: !!js "process.env.X"\n'
+    const once = withHost(text, { alias: 'box', socket: '/home/u/.dsh-remote/run/companion.sock' })
+    expect(once).toContain('# my settings')
+    expect(once).toContain('mode: !!js')
+    expect(once).toMatch(/- id: dsh-remote\n\s+name: "?@natgurlain\/dsh-remote"?\n\s+config:\n\s+hosts:\n\s+- alias: box/)
+    const twice = withHost(once, { alias: 'box', socket: '/new.sock' })
+    expect(twice.match(/alias: box/g)?.length).toBe(1)
+    expect(twice).toContain('/new.sock')
+    expect(withHost('', { alias: 'a', socket: '/s' })).toContain('alias: a')
+    expect(withoutHost(twice, 'box')).not.toContain('alias: box')
+  })
+
+  it('adds the companion row to the host profile patch', () => {
+    const layout = hostLayout('/home/u')
+    const patch = hostPatch('# models\n- id: llm-pi-ai\n  config: {}\n', layout, '0.2.2-rc.5')
+    expect(patch).toContain("name: '@natgurlain/dsh-remote/host'")
+    expect(patch).toContain(`socket: ${JSON.stringify(companionSocket(layout))}`)
+    expect(patch).toContain('- id: llm-pi-ai')
+    expect(hostPatch('# models\n[]\n', layout, '1')).not.toContain('[]')
+  })
+})
+
+describe('socket paths', () => {
+  it('keeps short state folders and moves long ones to a short private folder', async () => {
+    const { socketDirFor } = await import('../src/connection.ts')
+    expect(socketDirFor('/Users/me/.dsh/remote/box')).toBe('/Users/me/.dsh/remote/box')
+    const long = `/private/tmp/${'x'.repeat(120)}/remote/box`
+    const dir = socketDirFor(long)
+    expect(dir.startsWith('/tmp/dsh-remote-')).toBe(true)
+    expect(Buffer.byteLength(`${dir}/c.sock`)).toBeLessThan(104)
+    expect(socketDirFor(long)).toBe(dir)
+  })
+})
+
+describe('host folders', () => {
+  it('lists folders only, hidden ones on request, and creates one', async () => {
+    const { listFolders, makeFolder } = await import('../src/host-plugin.ts')
+    const { mkdirSync, writeFileSync } = await import('node:fs')
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-remote-fs-'))
+    mkdirSync(join(dir, 'b')); mkdirSync(join(dir, 'a')); mkdirSync(join(dir, '.hidden')); writeFileSync(join(dir, 'file'), '')
+    const listing = await listFolders(dir, false, dir)
+    expect(listing.entries.map((e) => e.name)).toEqual(['a', 'b'])
+    expect((await listFolders(dir, true, dir)).entries.map((e) => e.name)).toEqual(['.hidden', 'a', 'b'])
+    expect(await makeFolder(dir, 'c')).toBe(join(dir, 'c'))
+    await expect(makeFolder(dir, '../x')).rejects.toThrow('not a folder name')
+    await expect(listFolders('relative', false)).rejects.toThrow('not an absolute path')
+  })
+})
+
+describe('router', () => {
+  it('maps host paths into the folder browser and back', async () => {
+    const { fromVirtual, toVirtual, virtualListing } = await import('../src/router.ts')
+    expect(toVirtual('/r', 'box', '/home/u')).toBe('/r/box/host/home/u')
+    expect(fromVirtual('/r', ['box'], '/r/box/host/home/u')).toEqual({ alias: 'box', hostPath: '/home/u' })
+    expect(fromVirtual('/r', ['box'], '/r/box/host')).toEqual({ alias: 'box', hostPath: '/' })
+    expect(fromVirtual('/r', ['box'], '/r/box/hostile')).toBeUndefined()
+    const l = virtualListing('/r', 'box', { path: '/home/u', parent: '/home', home: '/home/u', entries: [{ name: 'p', path: '/home/u/p' }] }, '/Users/me')
+    expect(l.crumbs.map((c) => c.name)).toEqual(['This Mac', 'SSH: box', 'home', 'u'])
+    expect(l.entries[0]!.path).toBe('/r/box/host/home/u/p')
+    expect(l.home).toBe('/r/box/host/home/u')
+  })
+
+  it('sends a host conversation\'s commands to the host and keeps local ones local', async () => {
+    const { Router } = await import('../src/router.ts')
+    class Controller {
+      prompt(request: unknown) { return { local: request } }
+      cancel(request: unknown) { return { local: request } }
+      create(request: unknown) { return { local: request } }
+      selectModel() { return 'local' }
+      updateQueue() { return 'local' }
+      rename() { return 'local' }
+      fork() { return 'local' }
+    }
+    const controller = new Controller()
+    const request = vi.fn(async (method: string, params: unknown) => ({ method, params }))
+    const mirror = { owns: (id: string) => id === 'remote-1', folderOf: () => undefined } as never
+    const router = new Router('/r', [{ alias: 'box', mirror, connection: { request } as never }], () => undefined)
+    router.routeSessions(controller)
+    expect(await controller.prompt({ sessionId: 'local-1' })).toEqual({ local: { sessionId: 'local-1' } })
+    expect(await controller.prompt({ sessionId: 'remote-1', content: [{ type: 'text', text: 'hi' }] })).toEqual({ method: 'session.prompt', params: { sessionId: 'remote-1', content: [{ type: 'text', text: 'hi' }] } })
+    expect(await controller.prompt({ sessionId: 'remote-1', content: [{ type: 'image', mediaType: 'image/png', data: 'AA==' }] })).toEqual({ method: 'session.prompt', params: { sessionId: 'remote-1', content: [{ type: 'image', mediaType: 'image/png', data: 'AA==' }] } })
+    await expect(controller.prompt({ sessionId: 'remote-1', content: [{ type: 'file', receiptId: 'gone' }] })).rejects.toThrow('no longer staged')
+    expect(await controller.cancel({ sessionId: 'remote-1' })).toEqual({ method: 'session.cancel', params: { sessionId: 'remote-1' } })
+    router.dispose()
+    expect(controller.prompt({ sessionId: 'remote-1' })).toEqual({ local: { sessionId: 'remote-1' } })
+  })
+
+  it('turns uploads staged here into what the host admits', async () => {
+    const { Router } = await import('../src/router.ts')
+    const request = vi.fn(async (method: string) => method === 'session.upload' ? { receiptId: 'host-r1' } : null)
+    const host = { alias: 'box', mirror: {} as never, connection: { request } as never }
+    const router = new Router('/r', [host], () => undefined, async (_s, id) => id === 'img'
+      ? { kind: 'image', mediaType: 'image/png', data: 'AA==', name: 'a.png' }
+      : { kind: 'file', name: 'notes.txt', data: 'aGk=' })
+    const content = await router.portable(host, 's', [{ type: 'text', text: 'see' }, { type: 'file', receiptId: 'img' }, { type: 'file', receiptId: 'doc' }])
+    expect(content).toEqual([{ type: 'text', text: 'see' }, { type: 'image', mediaType: 'image/png', data: 'AA==', name: 'a.png' }, { type: 'file', receiptId: 'host-r1' }])
+    expect(request).toHaveBeenCalledWith('session.upload', { sessionId: 's', name: 'notes.txt', data: 'aGk=' })
+  })
+})
+
+describe('approvals and questions', () => {
+  it('relays a host request to the app and back, withdraws it on abort, and replays what waits', async () => {
+    const { InteractionRelay, InteractionAborted } = await import('../src/interactions.ts')
+    const pushed: Array<[string, unknown]> = []
+    let connected = false
+    const relay = new InteractionRelay((event, data) => { pushed.push([event, data]) }, () => connected)
+    expect(relay.ask({ kind: 'approval', sessionId: 's', toolName: 'bash' })).toBeUndefined()
+    connected = true
+    const waiting = relay.ask({ kind: 'approval', sessionId: 's', toolName: 'bash' })!
+    const id = (pushed[0]![1] as { id: string }).id
+    expect(relay.open().map((r) => r.id)).toEqual([id])
+    expect(relay.answer({ id, outcome: 'allowed-once' })).toBe(true)
+    expect(await waiting).toEqual({ id, outcome: 'allowed-once' })
+    expect(pushed.at(-1)).toEqual(['interaction.cancel', { id }])
+    expect(relay.answer({ id, outcome: 'rejected' })).toBe(false)
+    const controller = new AbortController()
+    const stopped = relay.ask({ kind: 'questions', sessionId: 's', questions: [{ id: 'q', question: '?' }] }, controller.signal)!
+    controller.abort()
+    await expect(stopped).rejects.toBeInstanceOf(InteractionAborted)
+    expect(pushed.at(-1)![0]).toBe('interaction.cancel')
+    expect(relay.size).toBe(0)
+  })
+
+  it('shows a host approval as DSH\'s approval card and maps the answer', async () => {
+    const { approvalQuestion, approvalOutcome } = await import('../src/interactions.ts')
+    const q = approvalQuestion('box', { id: 'r', sessionId: 's', kind: 'approval', toolName: 'bash', reason: 'rm -rf build' }) as { options: Array<{ label: string }>; intent: { approve: string; reject: string }; detail: string }
+    expect(q.options.map((o) => o.label)).toEqual([q.intent.approve, q.intent.reject])
+    expect(q.detail).toBe('rm -rf build')
+    expect(approvalOutcome({ answers: [{ id: 'approval', selected: ['Allow'] }] })).toBe('allowed-once')
+    expect(approvalOutcome({ answers: [{ id: 'approval', selected: ['Reject'] }] })).toBe('rejected')
+  })
+
+  it('answers through the app\'s question card on the conversation\'s stand-in agent', async () => {
+    const remote = new Map([['s1', { header: { id: 's1', cwd: '/w' }, events: [event(0, 'session/start')] }]])
+    const connection = fakeConnection(remote)
+    const answers: unknown[] = []
+    connection.request.mockImplementation((async (method: string, params: { sessionId?: string }) => {
+      if (method === 'interaction.answer') { answers.push(params); return { accepted: true } }
+      if (method === 'sessions.list') return [...remote.values()].map((s) => ({ id: s.header.id, header: s.header, live: true, running: false }))
+      return { events: remote.get(params.sessionId!)!.events, inheritedEventCount: 0 }
+    }) as never)
+    const { host } = fakeStore()
+    const asked: unknown[] = []
+    const entered: unknown[] = []
+    const withAgents: MirrorHost = { ...host, agents: { enter: (a: never) => { entered.push(a); return () => undefined } }, ask: async (request) => { asked.push(request); return { answers: [{ id: 'approval', selected: ['Allow'] }] } } }
+    const mirror = new Mirror('box', root2(), connection as never, withAgents)
+    await connection.onConnected?.()
+    await mirror.show({ id: 'r1', sessionId: 's1', kind: 'approval', toolName: 'bash' })
+    expect((asked[0] as { agent: unknown }).agent).toBe(entered[0])
+    expect(answers).toEqual([{ id: 'r1', outcome: 'allowed-once' }])
+    await mirror.show({ id: 'r2', sessionId: 'unknown', kind: 'questions', questions: [{ id: 'q', question: '?' }] })
+    expect(answers[1]).toMatchObject({ id: 'r2', error: expect.stringContaining('not shown') })
+  })
+})
+
+function root2(): string {
+  return mkdtempSync(join(tmpdir(), 'dsh-remote-mirror2-'))
+}
+
+describe('mirror log integrity', () => {
+  it('keeps the host\'s log seq for seq: no local resume marker takes the next host event\'s seq', async () => {
+    const remote = new Map([['s1', { header: { id: 's1', cwd: '/w' }, events: [event(0), event(1, 'agent/inbox/spliced')] }]])
+    const connection = fakeConnection(remote)
+    const { host, sessions } = fakeStore()
+    const mirror = new Mirror('box', mkdtempSync(join(tmpdir(), 'm-')), connection as never, host)
+    await mirror.sync()
+    const local = sessions.get('s1')!
+    expect(local.seq).toBe(2)
+    // The host's next event lands at its own seq (before the fix it was dropped as already seen).
+    connection.push('session.event', { sessionId: 's1', event: event(2, 'agent/inbox/spliced') })
+    expect(local.log.map((e) => e.type)).toEqual(['user/message', 'agent/inbox/spliced', 'agent/inbox/spliced'])
+    // Only the mirror's own restore was affected: other sessions keep DSH's marker.
+    expect(new FakeSession('other', {}, [event(0)]).log.map((e) => e.type)).toEqual(['user/message', 'session/end-seed'])
+  })
+
+  it('keeps a resume marker the host itself recorded', async () => {
+    const remote = new Map([['s1', { header: { id: 's1', cwd: '/w' }, events: [event(0), event(1, 'session/end-seed')] }]])
+    const connection = fakeConnection(remote)
+    const { host, sessions } = fakeStore()
+    await new Mirror('box', mkdtempSync(join(tmpdir(), 'm-')), connection as never, host).sync()
+    expect(sessions.get('s1')!.log.map((e) => e.type)).toEqual(['user/message', 'session/end-seed'])
+  })
+
+  it('catches up on a push that arrived while the mirror was loading', async () => {
+    const remote = new Map([['s1', { header: { id: 's1', cwd: '/w' }, events: [event(0)] }]])
+    const connection = fakeConnection(remote)
+    const { host, sessions } = fakeStore()
+    const mirror = new Mirror('box', mkdtempSync(join(tmpdir(), 'm-')), connection as never, host)
+    // The host appends and pushes while its reply to the mirror's read is on the way.
+    const read = connection.request.getMockImplementation()!
+    connection.request.mockImplementationOnce(async (method, params) => {
+      const reply = await read(method, params)
+      remote.get('s1')!.events.push(event(1, 'turn/end'))
+      connection.push('session.event', { sessionId: 's1', event: event(1, 'turn/end') })
+      return reply
+    })
+    const loading = mirror.ensure({ id: 's1', header: { id: 's1', cwd: '/w' }, running: true } as never)
+    await loading
+    await vi.waitFor(() => { expect(sessions.get('s1')?.log.map((e) => e.type)).toEqual(['user/message', 'turn/end']) })
+  })
+})
+
+describe('workspace grouping after a restart', () => {
+  /** Like DSH's workspace registry: stored members, checked against the headers it indexed; every change prunes the rest. */
+  function registryAfterRestart(stored: string[]) {
+    let record = [...stored]
+    const indexed = new Set<string>()
+    const prune = (ids: string[]) => ids.filter((id) => indexed.has(id))
+    return {
+      get sessionIds() { return prune(record) },
+      attachSession: vi.fn(async (id: string) => {
+        if (!record.includes(id)) { indexed.add(id); record = [id, ...record] }
+        record = prune(record)
+      }),
+    }
+  }
+
+  it('keeps every mirrored conversation in its workspace, newest on top', async () => {
+    const remote = new Map([
+      ['old', { header: { id: 'old', cwd: '/w', createdAt: 1 }, events: [event(0)] }],
+      ['new', { header: { id: 'new', cwd: '/w', createdAt: 2 }, events: [event(0)] }],
+    ])
+    const connection = fakeConnection(remote)
+    const { host } = fakeStore()
+    const workspace = registryAfterRestart(['new', 'old'])
+    host.workspaceRegistry = { create: vi.fn(async () => workspace) }
+    await new Mirror('box', mkdtempSync(join(tmpdir(), 'm-')), connection as never, host).sync()
+    expect(workspace.sessionIds).toEqual(['new', 'old'])
+  })
+})

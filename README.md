@@ -4,148 +4,127 @@
 
 # dsh-remote
 
-**Work on a remote machine from DeepSeek Harness, the way Claude Code's SSH sessions do.**<br>
-DSH stays on your laptop. Files, shell, terminals, search and the sandbox run on the server.
+**Work on a remote machine from the DeepSeek Harness app, the way Claude Code's SSH sessions do.**<br>
+Pick a folder on the server, start a session there, and use the app as usual. The agent, its shell, files and tools run on the server.
 
 [![CI](https://github.com/natgurlain/dsh-remote/actions/workflows/ci.yml/badge.svg)](https://github.com/natgurlain/dsh-remote/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5%2B-success)
+![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-success)
 ![Hosts](https://img.shields.io/badge/hosts-Linux%20%7C%20macOS-informational)
-![Status](https://img.shields.io/badge/status-0.1%20headless-orange)
+![Status](https://img.shields.io/badge/status-0.3%20preview-orange)
 
-[Quick start](#quick-start) · [How it works](#how-it-works) · [Commands](#commands) · [Limits](#limits-and-upstream-issues) · [Roadmap](#roadmap)
+[Quick start](#quick-start) · [How it works](#how-it-works) · [Claude Code parity](#claude-code-parity) · [Commands](#commands) · [Limits](#limits)
 
 </div>
 
 ---
 
 ```text
-$ dsh-remote setup gpu-box --workspace /home/me/project
-· DSH 0.2.2-rc.5
+$ dsh-remote setup gpu-box
+· DSH 0.2.2-rc.5 (the version you run here)
 · checking gpu-box
 · installing Node.js 24.22.3 on gpu-box
-· installing the DSH 0.2.2-rc.5 helper on gpu-box (npm)
-· creating profile remote-gpu-box from the headless template
-gpu-box is ready: profile remote-gpu-box, workspace /home/me/project, DSH 0.2.2-rc.5.
-
-$ ~/.dsh/remote/runtime-0.2.2-rc.5/dsh remote-gpu-box "run the tests and fix what fails"
+· installing DSH 0.2.2-rc.5 on gpu-box
+· installing the dsh-remote companion into DSH on gpu-box
+Copy NEARAI_API_KEY to gpu-box (~/.dsh-remote/home/.env, readable only by you)? [y/N] y
+· added gpu-box to the dsh-remote plugin in ~/.dsh/profiles/desktop/cordis.patch.yml
+· starting DSH 0.2.2-rc.5 on gpu-box
 ```
 
-## Why
-
-- **Your keys never leave your machine.** Model calls, API keys, transcripts and your other DSH plugins stay on the laptop. The server only sees the files and commands of the workspace.
-- **Built on DeepSeek's own SSH providers.** `dsh-ssh`, `dsh-fs-ssh`, `dsh-subprocess-ssh` and `dsh-sandbox-ssh` do the remote work; dsh-remote installs them at the right versions on both ends and fixes the bugs that stop them working on a real setup.
-- **Sandboxed on the server.** Commands run inside the host's bubblewrap (Linux) or Seatbelt (macOS) sandbox, confined to the workspace.
-- **One command to set up, one to check.** `setup` provisions everything and is safe to rerun; `doctor` tells you exactly what is wrong.
-- **Nothing hidden.** Everything on the server lives in `~/.dsh-remote`; the helper's SHA-256 is pinned in your profile and checked on every connection.
+Restart the app, click **Add workspace**, choose **SSH: gpu-box**, pick a folder, and start typing.
 
 ## Quick start
 
-You need DSH (the desktop app or the `dsh` CLI) on this machine, and an SSH alias that logs in without a prompt (`ssh myserver true` works).
+You need the DeepSeek Harness desktop app and an SSH alias that logs in without a prompt (`ssh gpu-box true` works).
 
 > [!NOTE]
-> dsh-remote is not on npm yet. Until it is, install it from a checkout (Node.js 24.9+ and pnpm):
+> dsh-remote is not on npm yet. Until it is, build it from a checkout (Node.js 24.9+ and pnpm):
 
 ```sh
 git clone https://github.com/natgurlain/dsh-remote.git && cd dsh-remote
 pnpm install && pnpm build
-node lib/cli.js setup myserver --workspace /home/me/project --plugin "$PWD/$(pnpm pack | tail -1)"
+node lib/cli.js setup gpu-box
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "$PWD/$(pnpm pack | tail -1)"
 ```
 
-Setup prints the command that runs a task on the server:
-
-```sh
-~/.dsh/remote/runtime-<version>/dsh remote-myserver "run the tests and fix what fails"
-```
+`setup` prepares the host and adds it to the app's `desktop` profile; the last line installs the plugin into the app. Quit and reopen the app: the host's existing conversations appear in the sidebar under **gpu-box · \<folder\>**.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  laptop["<b>Your machine</b><br/>DSH: models, API keys,<br/>sessions, your plugins"]
-  helper["<b>SSH host</b><br/>dsh-ssh helper in<br/>~/.dsh-remote"]
-  ws["<b>Workspace, sandboxed</b><br/>files · bash · terminals<br/>rg · git · PTC"]
-  laptop == "one OpenSSH connection" ==> helper
-  helper -- "bubblewrap / Seatbelt" --> ws
+  app["<b>DSH app (this machine)</b><br/>sidebar, chat, approvals<br/>@natgurlain/dsh-remote"]
+  host["<b>SSH host</b><br/>dsh web + companion<br/>agent, shell, files, tools"]
+  app == "one OpenSSH connection<br/>(Unix socket forward)" ==> host
 ```
 
-`setup` does four things:
+- **DSH runs on the host too.** `setup` installs the same DSH version there, under `~/.dsh-remote`, and a small companion plugin inside it. The companion serves a private Unix socket (mode 0600); the app reaches it through one SSH master connection per host. No web port or token is exposed.
+- **Host conversations live in the app.** Each one is restored from the host's log and kept in step as events happen (pushed, not polled), so the normal sidebar and Conversation UI show them, live streaming included.
+- **The app's own commands go to the host.** Creating a session in a host folder, sending a prompt, stopping a turn, choosing a model, editing the queue or renaming: the plugin routes each to DSH on the host. Attachments are re-uploaded there.
+- **Folders on the host.** The app's folder browser lists **SSH: \<host\>** next to this machine's folders. A host folder becomes a workspace titled **\<host\> · \<folder\>**, backed by an empty placeholder folder under `~/.dsh/remote/<host>/`.
+- **Reconnects on its own.** A dropped connection is retried forever (1 s, doubling to 30 s), and the app catches up from the host's log.
 
-1. **Checks the host**: OS, CPU, glibc, free space, `rg`, `git`, `bwrap`.
-2. **Installs a runtime on the host**, in `~/.dsh-remote/runtime-<version>` and nowhere else: Node.js (checked against nodejs.org's checksums), the `dsh-ssh` helper and the PTC bootstrap at your DSH's exact version, with their digests in a manifest.
-3. **Installs the same DSH version on this machine**, in `~/.dsh/remote/runtime-<version>`, on its own Node.js. The desktop app's runtime can't carry the helper's streams (see [U13](#limits-and-upstream-issues)).
-4. **Writes the profile `remote-<alias>`**: the local `subprocess`, `sandbox` and `fs-sandbox` providers off, four remote rows on, the sandbox rooted at the remote workspace, and your model settings copied from the `desktop` profile.
+## Claude Code parity
 
-| What | Where it runs |
+| Claude Code (SSH) | dsh-remote |
 |---|---|
-| Model calls, API keys, transcripts | This machine. Sessions go to `~/.dsh/remote/<alias>/sessions`, apart from the desktop app's |
-| Files, bash, terminals, glob/grep, git, PTC programs | The host, inside the workspace sandbox |
-| Project `AGENTS.md` and project skills | Read from the host |
-| User skills in `~/.dsh/skills` | Not loaded in remote sessions yet |
+| Add an SSH host | `dsh-remote setup <alias>` |
+| Pick a folder on the host | **Add workspace** → **SSH: \<host\>** |
+| Session runs on the host | Yes: the host's DSH runs the agent, shell and tools |
+| Sessions listed in the app, live | Yes, grouped by host folder |
+| Prompt, steer, stop, model choice | Yes |
+| Images and files in prompts | Yes |
+| Permission prompts and questions in the app | Yes, with DSH's own cards |
+| File tree, terminal, port previews | Planned |
+| Keys stay on your machine | Planned (key proxy); today keys are copied to the host only if you agree |
+
+The full map, with the DSH mechanism behind each row, is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `dsh-remote setup <alias>` | Check the host, install or reuse its runtime, write the profile. Safe to rerun |
-| `dsh-remote doctor <alias>` | Check versions, digests, connectivity, `rg` and the sandbox, one line each |
-| `dsh-remote upgrade <alias>` | Follow a new DSH version, or repair a changed runtime |
-| `dsh-remote remove <alias> --yes` | Delete the profile (sessions are kept) and print the command that deletes the host runtime |
+| `dsh-remote setup <alias>` | Check the host, install DSH and the companion there, add the host to the app. Safe to rerun |
+| `dsh-remote status <alias>` | Whether DSH runs on the host, and its version |
+| `dsh-remote open <alias>` | Open the host's own DSH web UI in a browser window (over an SSH tunnel) |
+| `dsh-remote doctor <alias>` | Check SSH, versions, the companion and the keys, one line each |
+| `dsh-remote upgrade <alias>` | Follow a new DSH version, or reinstall the companion |
+| `dsh-remote stop <alias> --server` | Stop DSH on the host |
+| `dsh-remote remove <alias> --yes` | Stop everything and forget the host (its sessions stay on the host) |
 
 <details>
 <summary><b>setup options</b></summary>
 
 | Option | Default | |
 |---|---|---|
-| `--workspace <dir>` | the host's home | Absolute directory on the host the agent works in |
-| `--template headless\|web` | `headless` | Profile template; `web` is experimental until 0.2 |
-| `--from-profile <name>` | `desktop` | Profile whose model provider settings are copied |
-| `--dsh-version <v>` | your DSH's version | DSH version to install on both ends |
-| `--dsh <cli>` | installed by setup | Use an existing Node-based `dsh` CLI instead |
-| `--plugin <spec>` | `@natgurlain/dsh-remote@<version>` | Package spec of this plugin, e.g. a local tarball |
-| `--force` | | Reinstall the host runtime even when it is intact |
+| `--from-profile <name>` | `desktop` | Profile whose model settings are copied to the host |
+| `--dsh-version <v>` | your app's version | DSH version to install on the host |
+| `--copy-keys` / `--no-copy-keys` | ask | Copy the model API keys the host needs |
+| `--keys A,B` | all needed | Copy only these keys |
 
 </details>
 
 ### Host requirements
 
-- Linux with glibc 2.28+, or macOS; x86_64 or arm64.
-- Key or agent authentication, and the host key in `known_hosts` (connections use `BatchMode=yes` and strict host-key checking).
-- `rg` for glob, grep and file search; `bwrap` on Linux for the sandbox; `git`.
+- Linux (glibc 2.28+) or macOS, x86_64 or arm64.
+- Key or agent authentication, and the host key in `known_hosts` (connections use `BatchMode=yes`).
 - About 500 MiB free in the home directory.
 
-## Limits and upstream issues
+## Limits
 
-dsh-remote works around these DSH bugs; each workaround goes away when upstream fixes it.
-
-| | Bug | Workaround |
-|---|---|---|
-| U1 | dsh-ssh's control command re-reads your ssh config, so `LocalForward` lines on busy ports break every process stream | Control commands get `-F none` |
-| U2 | glob, grep and file search run this machine's bundled ripgrep on the host | Pointed at the host's `rg` |
-| U8 | Remote commands get this machine's `DSH_HOME`, `DSH_PROFILE_DIR`, `DSH_INSTALL_DIR`, `DSH_NODE_EXECUTABLE` | Dropped |
-| U9 | No prebuilt helper archives are published | Node.js + `npm install` on the host |
-| U13 | The desktop app's Electron runtime (BoringSSL) lacks the `PSK-AES256-GCM-SHA384` cipher the helper's streams require | Remote profiles run on npm DSH on Node.js |
-
-Still open:
-
-- **A dropped connection fails the turn in progress**, and remote processes stop when the helper's 30 s lease runs out. Long jobs belong in `tmux` or `nohup` for now.
-- **The web UI isn't remote-aware yet**: DSH's workspace registry and session creation use this machine's filesystem, and the turn change summary breaks.
-- The spill file for very large output is written on this machine, and user skills are looked up on the host.
-
-## Roadmap
-
-- **0.2, web UI**: `dsh-remote open <alias>` with a folder picker that browses the server, reconnect with status, and `/remote status|reconnect`.
-- **0.3, parity**: user skills, remote spill, turn change summary, attachments, `dsh-remote forward <alias> <port>`.
-- **Later**: remote sessions inside the desktop window.
+- **The folder dialog.** macOS's own folder dialog can't show a server's folders, so with dsh-remote installed the app uses its in-app folder browser for every folder choice.
+- **Keys.** DSH on the host calls the models itself, so it needs their API keys. `setup` asks before copying them (to a file only you can read). A proxy that keeps them on your machine is planned.
+- **Not yet in the app for host sessions:** the file tree, the terminal, port previews and forking.
+- **DSH on the host runs with `nohup`.** It survives logout but not a reboot; `dsh-remote upgrade <alias>` starts it again. A systemd user service is planned.
 
 ## Development
 
 ```sh
 pnpm install
 pnpm typecheck && pnpm test && pnpm build
-# try a build against a host in a scratch DSH home
-DSH_HOME=/tmp/dsh-remote-test node lib/cli.js setup myserver --plugin "$PWD/$(pnpm pack | tail -1)"
 ```
+
+Design notes, mechanisms and milestones: [docs/DESIGN.md](docs/DESIGN.md).
 
 ## More DSH plugins
 
