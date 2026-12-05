@@ -39,12 +39,15 @@ export interface SessionLog {
   header?: Record<string, unknown>
   events: Array<Record<string, unknown>>
   inheritedEventCount: number
+  /** Set when only the events after this seq were sent (`afterSeq` matched the host's log). */
+  from?: number
 }
 
 export interface Methods {
   hello: { params: { protocol: number }; result: HelloResult }
   'sessions.list': { params: Record<string, never>; result: RemoteSessionSummary[] }
-  'session.read': { params: { sessionId: string }; result: SessionLog }
+  /** A conversation's log; with `afterSeq` (and the time of that event), only the events after it, when it still matches. */
+  'session.read': { params: { sessionId: string; afterSeq?: number; knownTime?: number }; result: SessionLog }
   /** Start pushes: session list changes, every session's events, assistant stream frames, agent status. */
   subscribe: { params: Record<string, never>; result: { subscribed: true } }
   /** One folder level on the host, for choosing where to work (folders only). */

@@ -21,6 +21,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { HostConnection } from './connection.ts'
+import { LogCache, readWithCache } from './log-cache.ts'
 import type { RemoteSessionSummary, SessionLog } from './protocol.ts'
 import { RemoteAgent, type RemoteStatus } from './remote-agent.ts'
 import { approvalOutcome, approvalQuestion } from './interactions.ts'
@@ -29,7 +30,7 @@ import type { InteractionAnswer, InteractionRequest } from './protocol.ts'
 type Answer = { answers: Array<{ id: string; selected: string[]; custom?: string }> }
 
 interface EventLike { type: string; seq: number; data: unknown; surfaceOp?: unknown; sourceEventSeqs?: unknown }
-interface LocalSession { id: string; seq: number; append(type: string, data: unknown, opts?: unknown): unknown; eventAt?(seq: number): { type: string } | undefined }
+interface LocalSession { id: string; seq: number; append(type: string, data: unknown, opts?: unknown): unknown; eventAt?(seq: number): { type: string; time?: number } | undefined }
 
 interface WorkspaceLike { id?: unknown; readonly sessionIds?: readonly string[]; attachSession(sessionId: string): Promise<void> }
 
@@ -81,6 +82,8 @@ export class Mirror {
   private readonly mirrors = new Map<string, { session: LocalSession; detach: () => void; remoteCwd: string; agent?: RemoteAgent; started: boolean }>()
   /** Placeholder folder → host folder, kept on disk so new sessions in a placeholder workspace find their host folder. */
   private readonly folders = new Map<string, string>()
+  /** This machine's copy of each host log, so a restart reads only what is new. */
+  private readonly cache: LogCache
   private readonly loading = new Map<string, Promise<void>>()
   /** Conversations that got a push while their mirror was loading (caught up once loaded). */
   private readonly missed = new Set<string>()
@@ -100,6 +103,7 @@ export class Mirror {
     private readonly connection: HostConnection,
     private readonly host: MirrorHost,
   ) {
+    this.cache = new LogCache(join(root, alias, 'logs'))
     this.loadFolders()
     this.connection.onConnected = () => this.sync()
     this.offs.push(
@@ -246,6 +250,7 @@ export class Mirror {
   async sync(): Promise<void> {
     const list = await this.connection.request('sessions.list', {})
     await this.indexMembers(list)
+    void this.cache.prune(new Set(list.map((summary) => summary.id))).catch(() => undefined)
     // Oldest first: each grouped conversation goes on top of its workspace, as a new one does.
     const created = (summary: RemoteSessionSummary): number => typeof summary.header.createdAt === 'number' ? summary.header.createdAt : 0
     for (const summary of [...list].sort((a, b) => created(a) - created(b))) {
@@ -325,7 +330,8 @@ export class Mirror {
     const { placeholder, workspace } = await this.workspaceFor(remoteCwd)
     let log: SessionLog
     try {
-      log = await this.connection.request('session.read', { sessionId: summary.id })
+      // Only what is new since this machine's copy; a restart no longer reads every log in full.
+      log = (await readWithCache((params) => this.connection.request('session.read', params), this.cache, summary.id)).log
     } catch (error) {
       this.host.log(`${this.alias}: reading ${summary.id}: ${error instanceof Error ? error.message : String(error)}`)
       return
@@ -344,6 +350,7 @@ export class Mirror {
       const started = log.events.some((e) => e.type === 'turn/start')
       this.mirrors.set(summary.id, { session, detach, remoteCwd, started, ...(agent === undefined ? {} : { agent }) })
       for (const event of log.events) this.host.onEvent?.(summary.id, event as unknown as EventLike)
+      void this.cache.write(summary.id, log)
     } catch (error) {
       this.host.log(`${this.alias}: cannot mirror ${summary.id}: ${error instanceof Error ? error.message : String(error)}`)
       return
@@ -498,8 +505,13 @@ export class Mirror {
   private async catchUp(sessionId: string): Promise<void> {
     const mirror = this.mirrors.get(sessionId)
     if (mirror === undefined) return
-    const log = await this.connection.request('session.read', { sessionId })
-    for (const raw of log.events.slice(mirror.session.seq)) {
+    const have = mirror.session.seq
+    const last = have > 0 ? mirror.session.eventAt?.(have - 1) : undefined
+    const log = await this.connection.request('session.read', have > 0
+      ? { sessionId, afterSeq: have - 1, ...(typeof last?.time === 'number' ? { knownTime: last.time } : {}) }
+      : { sessionId })
+    // A delta starts right after what the mirror has; a full log is sliced as before.
+    for (const raw of log.from === have - 1 ? log.events : log.events.slice(have)) {
       const event = raw as unknown as EventLike
       if (event.seq !== mirror.session.seq) break
       this.appendOne(sessionId, mirror.session, event)

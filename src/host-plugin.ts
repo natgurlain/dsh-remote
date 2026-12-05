@@ -24,6 +24,24 @@ import { encode, FORWARDED, LineDecoder, PROTOCOL_VERSION, type Frame, type List
 const MAX_ENTRIES = 2_000
 
 /** One folder level (folders only, sorted, hidden ones on request). */
+/**
+ * A log for `session.read`: only the events after `afterSeq` when the reader's
+ * last event (seq and time) is still this log's, else the whole log.
+ */
+export function logFor(
+  log: { header?: unknown; events: readonly unknown[]; inheritedEventCount: number },
+  afterSeq?: unknown,
+  knownTime?: unknown,
+): { header: unknown; events: unknown[]; inheritedEventCount: number; from?: number } {
+  if (typeof afterSeq === 'number' && Number.isInteger(afterSeq) && afterSeq >= 0) {
+    const known = log.events[afterSeq] as { seq?: unknown; time?: unknown } | undefined
+    if (known !== undefined && known.seq === afterSeq && (typeof knownTime !== 'number' || known.time === knownTime)) {
+      return { header: log.header, events: log.events.slice(afterSeq + 1), inheritedEventCount: log.inheritedEventCount, from: afterSeq }
+    }
+  }
+  return { header: log.header, events: [...log.events], inheritedEventCount: log.inheritedEventCount }
+}
+
 export async function listFolders(path: string | undefined, hidden: boolean, home = homedir()): Promise<RemoteListing> {
   const target = path === undefined || path === '' ? home : path
   if (!isAbsolute(target)) throw new Error(`not an absolute path: ${target}`)
@@ -225,7 +243,7 @@ export function apply(rawCtx: unknown, config: Config): void {
       case 'session.read': {
         if (typeof params.sessionId !== 'string') throw new Error('sessionId is required')
         const log = await ctx.sessionQuery.readSession(params.sessionId)
-        return json({ header: log.header, events: log.events, inheritedEventCount: log.inheritedEventCount })
+        return json(logFor(log, params.afterSeq, params.knownTime))
       }
       case 'interaction.answer':
         return { accepted: relay.answer(params as never) }

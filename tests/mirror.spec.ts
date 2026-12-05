@@ -1,17 +1,18 @@
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { withHost, withoutHost } from '../src/cli/app.ts'
 import { companionSocket, hostLayout, hostPatch } from '../src/cli/host.ts'
-import { isConversation } from '../src/host-plugin.ts'
+import { isConversation, logFor } from '../src/host-plugin.ts'
+import { LogCache } from '../src/log-cache.ts'
 import { Mirror, mirrorHeader, placeholderFor, type MirrorHost } from '../src/mirror.ts'
 import { encode, LineDecoder, type Frame, type RemoteSessionSummary } from '../src/protocol.ts'
 
 type Listener = (data: never) => void
 
 /** A connection double: answers requests from a fake host, lets tests push events. */
-function fakeConnection(remote: Map<string, { header: Record<string, unknown>; events: Array<Record<string, unknown>> }>) {
+function fakeConnection(remote: Map<string, { header: Record<string, unknown>; events: Array<Record<string, unknown>> }>, delta = false) {
   const listeners = new Map<string, Set<Listener>>()
   const connection = {
     onConnected: undefined as undefined | (() => Promise<void>),
@@ -21,12 +22,13 @@ function fakeConnection(remote: Map<string, { header: Record<string, unknown>; e
       listeners.set(event, set)
       return () => { set.delete(listener) }
     },
-    request: vi.fn(async (method: string, params: { sessionId?: string }) => {
+    request: vi.fn(async (method: string, params: { sessionId?: string; afterSeq?: number; knownTime?: number }) => {
       if (method === 'sessions.list') return [...remote.values()].map((s): RemoteSessionSummary => ({ id: s.header.id as string, header: s.header, live: true, running: false }))
       if (method === 'session.read') {
         const s = remote.get(params.sessionId as string)
         if (s === undefined) throw new Error('not found')
-        return { events: [...s.events], inheritedEventCount: 0 }
+        // A current companion answers with what is new; an old one ignores afterSeq.
+        return delta ? logFor({ events: s.events, inheritedEventCount: 0 }, params.afterSeq, params.knownTime) : { events: [...s.events], inheritedEventCount: 0 }
       }
       throw new Error(`unexpected ${method}`)
     }),
@@ -70,6 +72,69 @@ function fakeStore() {
 }
 
 const event = (seq: number, type = 'user/message', extra: Record<string, unknown> = {}) => ({ seq, time: 1, type, data: { n: seq }, ...extra })
+
+describe('host logs kept here', () => {
+  it('sends only what is new when the reader\'s last event is still the host\'s', () => {
+    const log = { events: [event(0, 'session/start'), event(1), event(2)], inheritedEventCount: 0 }
+    expect(logFor(log, 1, 1)).toEqual({ events: [event(2)], inheritedEventCount: 0, from: 1, header: undefined })
+    expect(logFor(log, 2).events).toEqual([])
+    // A different last event (the log changed), a seq past the end, or junk: the whole log.
+    expect(logFor(log, 1, 99).from).toBeUndefined()
+    expect(logFor(log, 5).events).toHaveLength(3)
+    expect(logFor(log, -1).from).toBeUndefined()
+    expect(logFor(log, '1').from).toBeUndefined()
+  })
+
+  it('reads only what is new after a restart, and the whole log when the host\'s changed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-remote-cache-'))
+    const remote = new Map([['s1', { header: { id: 's1', cwd: '/p' }, events: [event(0, 'session/start'), event(1)] as Array<Record<string, unknown>> }]])
+    const first = fakeConnection(remote, true)
+    new Mirror('box', root, first as never, fakeStore().host)
+    await first.onConnected?.()
+    expect(first.request.mock.calls.filter((c) => c[0] === 'session.read').map((c) => c[1])).toEqual([{ sessionId: 's1' }])
+    await vi.waitFor(() => { expect(existsSync(join(root, 'box', 'logs', 's1.json.gz'))).toBe(true) })
+
+    // Restart: the copy here plus the host's new event.
+    remote.get('s1')!.events.push(event(2, 'assistant/message'))
+    const second = fakeConnection(remote, true)
+    const store = fakeStore()
+    new Mirror('box', root, second as never, store.host)
+    await second.onConnected?.()
+    expect(second.request.mock.calls.filter((c) => c[0] === 'session.read').map((c) => c[1])).toEqual([{ sessionId: 's1', afterSeq: 1, knownTime: 1 }])
+    expect(store.sessions.get('s1')!.log.map((e) => e.type)).toEqual(['session/start', 'user/message', 'assistant/message'])
+    await vi.waitFor(async () => { expect((await new LogCache(join(root, 'box', 'logs')).read('s1'))?.events).toHaveLength(3) })
+
+    // The host's log changed under the copy (another event 2): the whole log, not a merge.
+    remote.get('s1')!.events[2] = event(2, 'assistant/message', { time: 7, data: { n: 'new' } })
+    remote.get('s1')!.events[1] = event(1, 'user/message', { time: 5 })
+    const third = fakeConnection(remote, true)
+    const again = fakeStore()
+    new Mirror('box', root, third as never, again.host)
+    await third.onConnected?.()
+    expect(again.sessions.get('s1')!.log.map((e) => (e.data as { n: unknown }).n)).toEqual([0, 1, 'new'])
+    await vi.waitFor(async () => { expect((await new LogCache(join(root, 'box', 'logs')).read('s1'))?.events[2]?.data).toEqual({ n: 'new' }) })
+
+    // A conversation gone from the host loses its copy here.
+    remote.clear()
+    const fourth = fakeConnection(remote, true)
+    new Mirror('box', root, fourth as never, fakeStore().host)
+    await fourth.onConnected?.()
+    await vi.waitFor(() => { expect(existsSync(join(root, 'box', 'logs', 's1.json.gz'))).toBe(false) })
+  })
+
+  it('catches up a live mirror with only what is new', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-remote-cache-'))
+    const remote = new Map([['s1', { header: { id: 's1', cwd: '/p' }, events: [event(0, 'session/start'), event(1)] as Array<Record<string, unknown>> }]])
+    const connection = fakeConnection(remote, true)
+    const { host, sessions } = fakeStore()
+    new Mirror('box', root, connection as never, host)
+    await connection.onConnected?.()
+    remote.get('s1')!.events.push(event(2), event(3))
+    connection.push('session.event', { sessionId: 's1', event: event(3) })
+    await vi.waitFor(() => { expect(sessions.get('s1')!.log.length).toBe(4) })
+    expect(connection.request.mock.calls.at(-1)?.[1]).toEqual({ sessionId: 's1', afterSeq: 1 })
+  })
+})
 
 describe('mirror', () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-remote-mirror-'))
