@@ -229,6 +229,12 @@ export function apply(rawCtx: unknown, config: Config): void {
         if (call === undefined) throw new Error(`this host's goals have no ${method}`)
         return json(await call.call(goals, agent, ...params.args) ?? null)
       }
+      case 'command.list': {
+        if (typeof params.sessionId !== 'string') throw new Error('sessionId is required')
+        const commands = ctx.get('commands') as { list(agent: unknown): unknown[] } | undefined
+        if (commands === undefined) return []
+        return json([...commands.list(await liveAgent(params.sessionId))])
+      }
       case 'command.execute': {
         if (typeof params.sessionId !== 'string' || typeof params.line !== 'string' || !Array.isArray(params.attachments)) throw new Error('sessionId, line and attachments are required')
         const commands = ctx.get('commands') as { execute(agent: unknown, line: string, attachments: unknown[], signal: AbortSignal): Promise<unknown> } | undefined

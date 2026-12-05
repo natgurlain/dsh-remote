@@ -61,6 +61,8 @@ export interface Methods {
   /** A goals-service call for a conversation's live agent on the host (`create`, `get`, `edit`, `pause`, `resume`, `complete`, `clear`). */
   'goal.call': { params: { sessionId: string; method: string; args: unknown[] }; result: unknown }
   /** Run one slash command (`/goal`, `/compact`, …) for a conversation on the host; its result as the app's command result. */
+  /** The slash commands a conversation's agent offers on the host (the composer's command menu). */
+  'command.list': { params: { sessionId: string }; result: unknown[] }
   'command.execute': { params: { sessionId: string; line: string; attachments: unknown[] }; result: unknown }
   'session.updateQueue': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
   'session.rename': { params: Record<string, unknown> & { sessionId: string }; result: unknown }

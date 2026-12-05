@@ -507,14 +507,25 @@ export class Router {
   }
 
   /**
-   * Slash commands (`/goal`, `/compact`, …) of a host conversation run on the
-   * host, against its agent: run here they would act on the stand-in and
-   * write `command/run` into the mirror. Attachments go as the host admits
-   * them (see {@link portable}).
+   * Slash commands (`/goal`, `/compact`, …) of a host conversation are the
+   * host agent's: DSH registers them per composed agent, and the stand-in is
+   * not one, so here its menu would be empty and `/goal …` would go to the
+   * model as text. The composer's menu (`list`) and each run (`execute`) go
+   * to the host; run here a command would act on the stand-in and write
+   * `command/run` into the mirror. Attachments go as the host admits them
+   * (see {@link portable}).
    */
   routeCommands(service: object): void {
     const self = this
-    this.patch(Object.getPrototypeOf(service) as object, 'execute', (original) => function (this: unknown, ...args: never[]) {
+    const proto = Object.getPrototypeOf(service) as object
+    this.patch(proto, 'list', (original) => function (this: unknown, ...args: never[]) {
+      const agent = args[0] as { id?: unknown } | string | undefined
+      const id = typeof agent === 'string' ? agent : agent?.id
+      const host = self.ownerOf(id)
+      if (host === undefined) return Reflect.apply(original, this, args)
+      return host.connection.request('command.list', { sessionId: id as string })
+    })
+    this.patch(proto, 'execute', (original) => function (this: unknown, ...args: never[]) {
       const [agent, line, attachments] = args as unknown as [{ id?: unknown } | string | undefined, string, unknown[] | undefined]
       const id = typeof agent === 'string' ? agent : agent?.id
       const host = self.ownerOf(id)

@@ -392,9 +392,9 @@ describe('this app\'s plugins and host conversations', () => {
     router.dispose()
   })
 
-  it('runs a host conversation\'s slash commands on the host', async () => {
+  it('lists and runs a host conversation\'s slash commands on the host', async () => {
     const { Router } = await import('../src/router.ts')
-    class Commands { async execute() { return 'local' } }
+    class Commands { async execute() { return 'local' } list() { return ['local'] } }
     const commands = new Commands() as unknown as { execute(agent: unknown, line: string, attachments: unknown[], signal: AbortSignal): Promise<unknown> }
     const request = vi.fn(async () => ({ commandId: 'c1', result: { kind: 'success', text: 'Goal resumed' } }))
     const router = new Router('/r', [{ alias: 'box', mirror, connection: { request } as never }], () => undefined)
@@ -403,6 +403,10 @@ describe('this app\'s plugins and host conversations', () => {
     expect(await commands.execute({ id: 'remote-1' }, '/goal resume', [], signal)).toEqual({ commandId: 'c1', result: { kind: 'success', text: 'Goal resumed' } })
     expect(request).toHaveBeenCalledWith('command.execute', { sessionId: 'remote-1', line: '/goal resume', attachments: [] })
     expect(await commands.execute({ id: 'local-1' }, '/goal', [], signal)).toBe('local')
+    const lister = commands as unknown as { list(agent: unknown): unknown }
+    expect(lister.list({ id: 'local-1' })).toEqual(['local'])
+    await lister.list({ id: 'remote-1' })
+    expect(request).toHaveBeenLastCalledWith('command.list', { sessionId: 'remote-1' })
     router.dispose()
   })
 
