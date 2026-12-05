@@ -137,7 +137,8 @@ export async function readPluginSetup(home: string, profile: string, except: rea
   let dreamingRoot: string | undefined
   if (bundles.includes(DREAMING)) {
     const own = rows.find((row) => row.name === DREAMING)
-    const config = (own?.config ?? {}) as Record<string, unknown>
+    // A profile row replaces the plugin's whole config: start from the bundle's own row, as it is installed here.
+    const config = own?.config !== undefined ? own.config as Record<string, unknown> : await bundleConfig(dir, DREAMING, 'dreaming')
     dreamingRoot = typeof config.root === 'string' ? config.root : join(home, 'dreaming')
     // One dreamer: this machine dreams every conversation (a host's through its mirrors) and the host gets the memory.
     const { root: _root, import: _import, ...rest } = config
@@ -146,6 +147,21 @@ export async function readPluginSetup(home: string, profile: string, except: rea
     else rows.splice(rows.indexOf(own), 1, hostRow)
   }
   return { plugins, bundles, rows, skipped, ...(dreamingRoot === undefined ? {} : { dreamingRoot }) }
+}
+
+/** The config of a row a bundle inserts, from its patch as installed in a profile folder. */
+async function bundleConfig(profileDir: string, name: string, id: string): Promise<Record<string, unknown>> {
+  const patch = join(profileDir, 'node_modules', ...name.split('/'), 'cordis.patch.yml')
+  if (!existsSync(patch)) return {}
+  const find = (entries: readonly Entry[]): Entry | undefined => {
+    for (const entry of entries) {
+      if (entry.id === id) return entry
+      const inner = Array.isArray(entry.insert) ? find(entry.insert) : undefined
+      if (inner !== undefined) return inner
+    }
+    return undefined
+  }
+  return (find(parseEntries(await readFile(patch, 'utf8')))?.config ?? {}) as Record<string, unknown>
 }
 
 /** The plan sent to the host (no local paths). */

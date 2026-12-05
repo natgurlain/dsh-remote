@@ -80,6 +80,14 @@ describe('plugin sync', () => {
     // This machine's paths and imports stay here; the host never dreams.
     expect(rows[0]?.config).toEqual({ maxSessionsPerDream: 5, auto: { enabled: false, intervalHours: 12 } })
     // An exclude list replaces the default.
+    // Without a row here, the host's row starts from the bundle's own config (a row replaces it whole).
+    const plain = desktopHome()
+    const profile = join(plain.home, 'profiles', 'desktop')
+    writeFileSync(join(profile, 'cordis.patch.yml'), '- id: llm-a\n  name: x\n')
+    write(join(profile, 'node_modules', '@natgurlain', 'dsh-dreaming', 'cordis.patch.yml'), "- insert:\n    - id: dreaming\n      name: '@natgurlain/dsh-dreaming'\n      config:\n        maxSessionsPerDream: 20\n        auto:\n          enabled: true\n          intervalHours: 24\n")
+    const fromBundle = await readPluginSetup(plain.home, 'desktop')
+    expect(fromBundle?.dreamingRoot).toBe(join(plain.home, 'dreaming'))
+    expect((parse(planOf(fromBundle!).rows) as Array<{ config: unknown }>)[0]?.config).toEqual({ maxSessionsPerDream: 20, auto: { enabled: false, intervalHours: 24 } })
     // A plugin whose folder is gone is not sent, and the host keeps what it has of it.
     const all = await readPluginSetup(home, 'desktop', [])
     expect(all?.skipped.map((entry) => entry.name)).toEqual(['@natgurlain/dsh-browser-agent'])
