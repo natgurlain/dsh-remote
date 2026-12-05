@@ -60,7 +60,9 @@ flowchart LR
 
 - **DSH runs on the host too.** `setup` installs the same DSH version there, under `~/.dsh-remote`, and a small companion plugin inside it. The companion serves a private Unix socket (mode 0600); the app reaches it through one SSH master connection per host. No web port or token is exposed.
 - **Host conversations live in the app.** Each one is restored from the host's log and kept in step as events happen (pushed, not polled), so the normal sidebar and Conversation UI show them, live streaming included.
-- **The app's own commands go to the host.** Creating a session in a host folder, sending a prompt, stopping a turn, choosing a model, editing the queue or renaming: the plugin routes each to DSH on the host. Attachments are re-uploaded there.
+- **The app's own commands go to the host.** Creating a session in a host folder, sending a prompt, stopping a turn, choosing a model, editing the queue, renaming or forking: the plugin routes each to DSH on the host. Attachments are re-uploaded there. Slash commands (`/goal`, `/compact`, …) and the goal bar act on the host's agent, and the goal bar shows the host's goal state.
+- **The host's log is the record.** Plugins on this machine never write into a host conversation (no local titles, goal rounds or other events); the host's own plugins do that work there.
+- **Models follow this machine.** The host's DSH gets the model settings of your `desktop` profile on every connect and whenever they change.
 - **Folders on the host.** The app's folder browser lists **SSH: \<host\>** next to this machine's folders. A host folder becomes a workspace titled **\<host\> · \<folder\>**, backed by an empty placeholder folder under `~/.dsh/remote/<host>/`.
 - **Reconnects on its own.** A dropped connection is retried forever (1 s, doubling to 30 s), and the app catches up from the host's log.
 
@@ -75,7 +77,9 @@ flowchart LR
 | Prompt, steer, stop, model choice | Yes |
 | Images and files in prompts | Yes |
 | Permission prompts and questions in the app | Yes, with DSH's own cards |
-| File tree, terminal, port previews | Planned |
+| Goals and slash commands | Yes, run by the host |
+| Fork a conversation | Yes, on the host |
+| File tree, terminal, port previews | Yes: the host's files and shell; its listening ports are forwarded here |
 | Keys stay on your machine | Planned (key proxy); today keys are copied to the host only if you agree |
 
 The full map, with the DSH mechanism behind each row, is in [docs/DESIGN.md](docs/DESIGN.md).
@@ -114,7 +118,9 @@ The full map, with the DSH mechanism behind each row, is in [docs/DESIGN.md](doc
 
 - **The folder dialog.** macOS's own folder dialog can't show a server's folders, so with dsh-remote installed the app uses its in-app folder browser for every folder choice.
 - **Keys.** DSH on the host calls the models itself, so it needs their API keys. `setup` asks before copying them (to a file only you can read). A proxy that keeps them on your machine is planned.
-- **Not yet in the app for host sessions:** the file tree, the terminal, port previews and forking.
+- **Port previews need a Linux host** (ports are read from `/proc`). A port already in use here is not forwarded.
+- **The sidebar's manual order** of host conversations is not kept across app restarts; they come back newest first.
+- **Sign-in models** (such as the DeepSeek account's) can't be used by a host conversation: the host has no such sign-in. Models from your model settings work.
 - **DSH on the host runs as a systemd user service** (`dsh-remote.service`, with linger): it restarts if it fails and starts at boot, without a login. Hosts without a systemd user manager fall back to `nohup`, which survives logout but not a reboot; `dsh-remote upgrade <alias>` starts it again there. The service carries the PATH an SSH session on the host has.
 - **`setup` and `upgrade` wait for running conversations.** Restarting DSH on the host would end them, so both refuse while one runs; `--force` restarts anyway.
 

@@ -58,6 +58,13 @@ DSH desktop app (this machine)                          SSH host
   `prompt`/`steer` (followup/steer), `cancel`, `model.select` and inbox edits to it; the stand-in
   forwards each to the remote. Assistant chunks are re-emitted as `agent/assistant-stream`, the
   running state as `agent/status`. The local agent loop never runs for a mirrored session.
+- **Local plugins.** A mirror's log must stay the host's, seq for seq, so the mirror declines every
+  append that is not a host event (logged once per type). Plugins here that would act on a host
+  conversation are routed instead: the title service skips it; goal changes and slash commands
+  (`commands.list`/`execute`) go to the host's agent; this app's goal round driver never drives a
+  stand-in (it refuses goal rounds; disarm and block are no-ops). Goal activation lives only in the
+  memory of the DSH that runs the goal, so here it stays disarmed and the host pushes its activation
+  changes, which are announced as `goal/activation-changed` for the goal bar.
 - **Approvals and questions.** Received as an answering client, re-emitted as waterfalls scoped to the
   stand-in Agent, answered locally, returned to the remote.
 - **Panels.** Terminal: per session through the stand-in Agent's ctx (subprocess provider backed by the
