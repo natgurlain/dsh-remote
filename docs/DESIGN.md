@@ -22,6 +22,7 @@ What Claude Code's SSH sessions do, and how dsh-remote gives the same in DSH (pl
 | Diff / file view, terminal, previews of host ports | File tree and search, terminal, port forwards on demand | M4 |
 | Attachments (images, files) in prompts | Images inline; staged files read from the app's attachment store and re-staged on the host; history images read from the host | done |
 | Reconnect after sleep or network loss | One SSH master per host, reconnects forever (1 s → 30 s), catches up from the host log | done |
+| Your setup (models, plugins, memory) on the host | Models and plugins of the source profile synced on connect and on change; dsh-dreaming's memory copied from this machine, the one dreamer | done |
 | Your account / keys | Keys copied only with consent today; a key proxy that keeps them on this machine is M5 | partial |
 
 ## Shape
@@ -65,6 +66,16 @@ DSH desktop app (this machine)                          SSH host
   stand-in (it refuses goal rounds; disarm and block are no-ops). Goal activation lives only in the
   memory of the DSH that runs the goal, so here it stays disarmed and the host pushes its activation
   changes, which are announced as `goal/activation-changed` for the goal bar.
+- **Plugin sync.** The host's `web` profile follows the source profile's `dsh.profile.bundles`:
+  built-ins are checked against the host DSH's own install, registry plugins are `pnpm add`ed at the
+  version installed here, folder and tarball plugins are packed here (npm's `files` rules, content
+  hash) and uploaded on demand (`plugins.sync` answers `need`, `plugins.upload`, sync again). Only
+  packages and bundles the sync added are ever removed (`<DSH_HOME>/remote-sync/plugins.json`). The
+  host patch is composed from parts (model rows, plugin rows, the companion row), so `models.sync`
+  and `plugins.sync` never overwrite each other. DSH's HMR recomposes on a bundle-list or patch
+  change, so no restart. dsh-dreaming: the host's automatic dreams are off; `dreaming.sync` copies
+  the global store and each store of a placeholder folder, re-keyed to `ws-sha1(host folder)`, whole
+  store at a time, before the plugin install; dsh-dreaming 0.3.4+ follows `HEAD` on disk.
 - **Approvals and questions.** Received as an answering client, re-emitted as waterfalls scoped to the
   stand-in Agent, answered locally, returned to the remote.
 - **Panels.** Terminal: per session through the stand-in Agent's ctx (subprocess provider backed by the

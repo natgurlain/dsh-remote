@@ -63,6 +63,8 @@ flowchart LR
 - **The app's own commands go to the host.** Creating a session in a host folder, sending a prompt, stopping a turn, choosing a model, editing the queue, renaming or forking: the plugin routes each to DSH on the host. Attachments are re-uploaded there. Slash commands (`/goal`, `/compact`, …) and the goal bar act on the host's agent, and the goal bar shows the host's goal state.
 - **The host's log is the record.** Plugins on this machine never write into a host conversation (no local titles, goal rounds or other events); the host's own plugins do that work there.
 - **Models follow this machine.** The host's DSH gets the model settings of your `desktop` profile on every connect and whenever they change.
+- **So do plugins.** A host conversation's agent runs on the host, so the plugins that act in it (tools, memory, prompts) must be there too. The host gets your `desktop` profile's plugins and their settings: built-in ones are turned on, ones from npm are installed at the version you have, and ones you installed from a folder or a tarball are packed and uploaded. DSH there loads them without a restart. Plugins the host had of its own stay. The browser bridge is left out, since it drives this machine's browser; set `pluginsExcept` in the host's entry to choose, or `syncPlugins: false` to turn this off.
+- **One memory for [dsh-dreaming](https://github.com/natgurlain/dsh-dreaming).** This machine does the dreaming, host conversations included (it reads their copies here). The host's dsh-dreaming doesn't dream on its own: it gets your global memory and the memory of each host folder, and its conversations load it like yours do here.
 - **Folders on the host.** The app's folder browser lists **SSH: \<host\>** next to this machine's folders. A host folder becomes a workspace titled **\<host\> · \<folder\>**, backed by an empty placeholder folder under `~/.dsh/remote/<host>/`.
 - **Reconnects on its own.** A dropped connection is retried forever (1 s, doubling to 30 s), and the app catches up from the host's log.
 
@@ -80,6 +82,7 @@ flowchart LR
 | Goals and slash commands | Yes, run by the host |
 | Fork a conversation | Yes, on the host |
 | File tree, terminal, port previews | Yes: the host's files and shell; its listening ports are forwarded here |
+| Your setup on the host | Yes: models and plugins follow this machine, and dsh-dreaming's memory with them |
 | Keys stay on your machine | Planned (key proxy); today keys are copied to the host only if you agree |
 
 The full map, with the DSH mechanism behind each row, is in [docs/DESIGN.md](docs/DESIGN.md).
@@ -119,6 +122,8 @@ The full map, with the DSH mechanism behind each row, is in [docs/DESIGN.md](doc
 - **The folder dialog.** macOS's own folder dialog can't show a server's folders, so with dsh-remote installed the app uses its in-app folder browser for every folder choice.
 - **Keys.** DSH on the host calls the models itself, so it needs their API keys. `setup` asks before copying them (to a file only you can read). A proxy that keeps them on your machine is planned.
 - **Port previews need a Linux host** (ports are read from `/proc`). A port already in use here is not forwarded.
+- **Plugins need a matching DSH.** A plugin whose `engines.dsh` the host's DSH doesn't satisfy is installed but not loaded there, as on this machine. A built-in plugin the host's DSH lacks is reported in the plugin log. A change to a plugin you work on from a folder reaches the host within 10 minutes, or at once when the profile changes.
+- **`/dream` in a host conversation** acts on the host's copy of the memory, which the next sync from this machine replaces. Dream from a conversation here.
 - **Sign-in models** (such as the DeepSeek account's) can't be used by a host conversation: the host has no such sign-in. Models from your model settings work.
 - **DSH on the host runs as a systemd user service** (`dsh-remote.service`, with linger): it restarts if it fails and starts at boot, without a login. Hosts without a systemd user manager fall back to `nohup`, which survives logout but not a reboot; `dsh-remote upgrade <alias>` starts it again there. The service carries the PATH an SSH session on the host has.
 - **`setup` and `upgrade` wait for running conversations.** Restarting DSH on the host would end them, so both refuse while one runs; `--force` restarts anyway.
