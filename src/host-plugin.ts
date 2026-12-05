@@ -15,6 +15,8 @@ import { hostname, homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { CodedError, HostPanels, listeningPorts } from './host-panels.ts'
 import { applyModels } from './model-sync.ts'
+import { applyPlugins, storeTarball, type PluginPlan } from './plugin-sync.ts'
+import { applyMemory, type MemoryStoreCopy } from './dreaming-sync.ts'
 import { InteractionAborted, InteractionRelay } from './interactions.ts'
 import { encode, FORWARDED, LineDecoder, PROTOCOL_VERSION, type Frame, type ListeningPort, type RemoteListing, type RemoteSessionSummary } from './protocol.ts'
 
@@ -192,6 +194,25 @@ export function apply(rawCtx: unknown, config: Config): void {
         if (home === undefined || home === '') throw new Error('this DSH was not started by dsh-remote (no DSH_HOME)')
         if (typeof params.patch !== 'string' || !Array.isArray(params.keys)) throw new Error('models.sync needs a patch and key names')
         return applyModels(home, { socket: config.socket, version: config.dshVersion ?? 'unknown' }, params.patch, params.keys.filter((key): key is string => typeof key === 'string'))
+      }
+      case 'plugins.sync': {
+        const home = process.env.DSH_HOME
+        if (home === undefined || home === '') throw new Error('this DSH was not started by dsh-remote (no DSH_HOME)')
+        if (!Array.isArray(params.packages) || !Array.isArray(params.bundles) || typeof params.rows !== 'string') throw new Error('plugins.sync needs packages, bundles and rows')
+        return applyPlugins({ home }, { socket: config.socket, version: config.dshVersion ?? 'unknown' }, params as unknown as PluginPlan)
+      }
+      case 'plugins.upload': {
+        const home = process.env.DSH_HOME
+        if (home === undefined || home === '') throw new Error('this DSH was not started by dsh-remote (no DSH_HOME)')
+        if (typeof params.name !== 'string' || typeof params.hash !== 'string' || typeof params.sha256 !== 'string' || typeof params.data !== 'string') throw new Error('plugins.upload needs name, hash, sha256 and data')
+        await storeTarball(home, params.name, params.hash, params.sha256, params.data)
+        return null
+      }
+      case 'dreaming.sync': {
+        const home = process.env.DSH_HOME
+        if (home === undefined || home === '') throw new Error('this DSH was not started by dsh-remote (no DSH_HOME)')
+        if (!Array.isArray(params.stores)) throw new Error('dreaming.sync needs stores')
+        return applyMemory(join(home, 'dreaming'), join(home, 'remote-sync', 'memory.json'), params.stores as MemoryStoreCopy[])
       }
       case 'hello':
         if (params.protocol !== PROTOCOL_VERSION) throw new Error(`protocol ${String(params.protocol)} is not supported here (this host speaks ${String(PROTOCOL_VERSION)}): run dsh-remote upgrade`)

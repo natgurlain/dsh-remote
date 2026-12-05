@@ -16,13 +16,14 @@
  */
 
 import { existsSync, watch, type FSWatcher } from 'node:fs'
-import { readFile, rename, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import type { HostConnection } from './connection.ts'
 import { readModelSetup } from './cli/models.ts'
+import { modelsSection, writeHostPatch } from './plugin-sync.ts'
 
 /** The host's `web` profile patch: the model rows, then the companion's own row. */
-export function composeHostPatch(modelPatch: string, socket: string, version: string): string {
+export function composeHostPatch(modelPatch: string, socket: string, version: string, pluginRows = ''): string {
   const companion = [
     '- insert:',
     '    - id: dsh-remote-host',
@@ -32,7 +33,8 @@ export function composeHostPatch(modelPatch: string, socket: string, version: st
     `        dshVersion: ${JSON.stringify(version)}`,
   ].join('\n')
   const models = modelPatch.replace(/^\[\]\n?$/m, '').trimEnd()
-  return `${models}\n${companion}\n`
+  const plugins = pluginRows.replace(/^\[\]\n?$/m, '').trimEnd()
+  return `${models}\n${plugins === '' ? '' : `# Plugin settings kept in step with your DSH by dsh-remote.\n${plugins}\n`}${companion}\n`
 }
 
 /** Key names set in a `.env` file's text (values are never read out). */
@@ -57,15 +59,12 @@ export async function applyModels(
   patch: string,
   keys: readonly string[],
 ): Promise<ModelsApplied> {
-  const file = join(home, 'profiles', 'web', 'cordis.patch.yml')
-  const next = composeHostPatch(patch, companion.socket, companion.version)
-  const current = existsSync(file) ? await readFile(file, 'utf8') : undefined
-  const changed = current !== next
-  if (changed) {
-    // Whole file at once: DSH reloads it as soon as it changes.
-    await writeFile(`${file}.tmp`, next, { mode: 0o600 })
-    await rename(`${file}.tmp`, file)
-  }
+  // The model rows are one part of the host's patch; plugin sync keeps the other.
+  const section = modelsSection(home)
+  await mkdir(dirname(section), { recursive: true, mode: 0o700 })
+  await writeFile(`${section}.tmp`, patch, { mode: 0o600 })
+  await rename(`${section}.tmp`, section)
+  const changed = await writeHostPatch(home, companion)
   const env = join(home, '.env')
   const held = new Set(existsSync(env) ? envKeyNames(await readFile(env, 'utf8')) : [])
   return { changed, missingKeys: keys.filter((name) => !held.has(name)) }

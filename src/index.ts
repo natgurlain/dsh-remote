@@ -17,6 +17,8 @@ import z from '@deepseek-ai/schemastery'
 import { HostConnection } from './connection.ts'
 import { Mirror, type MirrorHost } from './mirror.ts'
 import { ModelSync } from './model-sync.ts'
+import { DEFAULT_EXCEPT, PluginSync } from './plugin-sync.ts'
+import { DreamingSync } from './dreaming-sync.ts'
 import { readFile } from 'node:fs/promises'
 import { Router, type ReceiptReader, type RoutedHost } from './router.ts'
 import { PortForwarder, TerminalHub } from './panels.ts'
@@ -29,8 +31,12 @@ export interface HostConfig {
   alias: string
   /** Absolute path of the companion's socket on the host (setup writes it). */
   socket: string
-  /** The profile here whose models the host follows; default `desktop`. */
+  /** The profile here whose models and plugins the host follows; default `desktop`. */
   modelsFrom?: string
+  /** Whether the host gets this machine's plugins too; default true. */
+  syncPlugins?: boolean
+  /** Plugins the host does not get; default the browser bridge (it drives this machine's browser). */
+  pluginsExcept?: string[]
 }
 
 export interface Config {
@@ -44,6 +50,8 @@ export const Config: z<Config> = z.object({
     alias: z.string().required(),
     socket: z.string().required(),
     modelsFrom: z.string(),
+    syncPlugins: z.boolean(),
+    pluginsExcept: z.array(z.string()),
   })).default([]),
   root: z.string(),
 }) as z<Config>
@@ -119,12 +127,28 @@ export function apply(rawCtx: unknown, config: Config): void {
         if (state === 'connected' && connection.hello !== undefined) router.noteHome(host.alias, connection.hello.home)
       })
       // The host's models follow this machine's.
-      const stopModels = new ModelSync(host.alias, connection, process.env.DSH_HOME ?? join(homedir(), '.dsh'), host.modelsFrom ?? 'desktop',
+      const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+      const stopModels = new ModelSync(host.alias, connection, dshHome, host.modelsFrom ?? 'desktop',
         (message) => { logger.info(message); file('info', message) },
         (message) => { logger.warn(message); file('warn', message) }).start()
+      // So do its plugins, and dsh-dreaming's memory while that is one of them.
+      let stopPlugins = (): void => {}
+      const dreaming = new DreamingSync(host.alias, connection, join(root, host.alias, 'folders.json'),
+        (message) => { logger.info(message); file('info', message) },
+        (message) => { logger.warn(message); file('warn', message) })
+      if (host.syncPlugins !== false) {
+        const plugins = new PluginSync(host.alias, connection, dshHome, host.modelsFrom ?? 'desktop', host.pluginsExcept ?? DEFAULT_EXCEPT,
+          (message) => { logger.info(message); file('info', message) },
+          (message) => { logger.warn(message); file('warn', message) })
+        const offSynced = plugins.beforeSync((setup) => dreaming.follow(setup.dreamingRoot))
+        const stop = plugins.start()
+        stopPlugins = () => { offSynced(); stop() }
+      }
       connection.start()
       return () => {
         stopModels()
+        stopPlugins()
+        dreaming.stop()
         routed.splice(routed.indexOf(entry), 1)
         mirror.dispose()
         void connection.stop()

@@ -11,6 +11,9 @@
  * @module @natgurlain/dsh-remote/protocol
  */
 
+import type { MemoryStoreCopy } from './dreaming-sync.ts'
+import type { PluginPlan, PluginsApplied } from './plugin-sync.ts'
+
 export const PROTOCOL_VERSION = 3
 
 /** One session as the list shows it (the host's header, as JSON). */
@@ -96,6 +99,12 @@ export interface Methods {
   'term.terminate': { params: { terminalId: string }; result: null }
   /** Make the host's models those of this machine (model rows of a profile patch) and report the key names it lacks. */
   'models.sync': { params: { patch: string; keys: string[] }; result: { changed: boolean; missingKeys: string[] } }
+  /** Make the host's plugins those of this machine; `need` lists tarballs to upload first. */
+  'plugins.sync': { params: PluginPlan; result: PluginsApplied }
+  /** A plugin packed here, kept on the host for `plugins.sync`. */
+  'plugins.upload': { params: { name: string; hash: string; sha256: string; data: string }; result: null }
+  /** dsh-dreaming's memory, copied from this machine. */
+  'dreaming.sync': { params: { stores: MemoryStoreCopy[] }; result: { changed: string[]; removed: string[] } }
 }
 
 export const FILES_METHODS = ['read', 'readBytes', 'stat', 'list'] as const
