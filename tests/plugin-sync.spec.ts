@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
+import { Config } from '../src/index.ts'
 import { applyMemory, readMemoryCopies, storeKey } from '../src/dreaming-sync.ts'
 import { applyModels } from '../src/model-sync.ts'
 import { applyPlugins, packageContents, packPlugin, planOf, PluginSync, readPluginSetup, storeTarball, tarballPath, type PluginPlan } from '../src/plugin-sync.ts'
@@ -170,6 +171,14 @@ describe('plugin sync', () => {
     expect(manifest().dsh.profile.bundles).toEqual(['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@host/own', '@me/my-plugin'])
     expect(patch()).not.toContain('dreaming')
     expect(patch()).toContain('llm-b')
+  })
+})
+
+describe('the host entry', () => {
+  it('leaves the browser bridge out unless the entry says otherwise', () => {
+    const parse = Config as unknown as (value: unknown) => { hosts: Array<{ pluginsExcept?: string[] }> }
+    expect(parse({ hosts: [{ alias: 'a', socket: '/s' }] }).hosts[0]?.pluginsExcept).toEqual(['@natgurlain/dsh-browser-agent'])
+    expect(parse({ hosts: [{ alias: 'a', socket: '/s', pluginsExcept: [] }] }).hosts[0]?.pluginsExcept).toEqual([])
   })
 })
 

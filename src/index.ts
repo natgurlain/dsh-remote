@@ -51,7 +51,8 @@ export const Config: z<Config> = z.object({
     socket: z.string().required(),
     modelsFrom: z.string(),
     syncPlugins: z.boolean(),
-    pluginsExcept: z.array(z.string()),
+    // Schemastery fills an unset array with [], so the default lives here, not at the use.
+    pluginsExcept: z.array(z.string()).default([...DEFAULT_EXCEPT]),
   })).default([]),
   root: z.string(),
 }) as z<Config>
