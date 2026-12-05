@@ -40,7 +40,11 @@ export interface MirrorHost {
     enter(session: LocalSession): () => void
     announce(session: LocalSession): void
   }
-  workspaceRegistry?: { create(path: string, title?: string): Promise<WorkspaceLike> } | undefined
+  workspaceRegistry?: {
+    create(path: string, title?: string): Promise<WorkspaceLike>
+    /** Teach the registry a session's working directory (DSH does this for stored and live sessions at startup). */
+    indexHeader?(header: unknown): Promise<void>
+  } | undefined
   /** The app's agent registry: stand-in Agents are entered (not announced). */
   agents?: { enter(agent: never): () => void } | undefined
   /** Emit an app event (`agent/status`, `agent/assistant-stream`). */
@@ -241,6 +245,7 @@ export class Mirror {
   /** After each (re)connect: mirror every conversation and catch up on what was missed. */
   async sync(): Promise<void> {
     const list = await this.connection.request('sessions.list', {})
+    await this.indexMembers(list)
     // Oldest first: each grouped conversation goes on top of its workspace, as a new one does.
     const created = (summary: RemoteSessionSummary): number => typeof summary.header.createdAt === 'number' ? summary.header.createdAt : 0
     for (const summary of [...list].sort((a, b) => created(a) - created(b))) {
@@ -249,6 +254,32 @@ export class Mirror {
       else await this.catchUp(summary.id)
     }
     this.host.log(`${this.alias}: mirroring ${String(this.mirrors.size)} conversations`)
+  }
+
+  /**
+   * Keep the sidebar's order of host conversations across restarts.
+   *
+   * The workspace registry keeps each workspace's ordered members, but on
+   * every change it drops the members whose working directory it does not
+   * know; it learns them from the sessions stored here and the ones live
+   * when it starts. Mirrors are neither, so the first change after a restart
+   * dropped them all, and each came back on top as it was mirrored: newest
+   * first, whatever order the user had dragged them into. Telling the
+   * registry every host conversation's directory before any workspace
+   * changes keeps them members, in their stored order.
+   */
+  private async indexMembers(list: readonly RemoteSessionSummary[]): Promise<void> {
+    const registry = this.host.workspaceRegistry
+    if (registry?.indexHeader === undefined) return
+    for (const summary of list) {
+      if (summary.header.origin === 'subagent' || typeof summary.header.cwd !== 'string') continue
+      try {
+        const { placeholder } = await this.workspaceFor(summary.header.cwd)
+        await registry.indexHeader(mirrorHeader(summary.header, placeholder))
+      } catch (error) {
+        this.host.log(`${this.alias}: indexing ${summary.id}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
   }
 
   /** The placeholder folder for a remote directory, and its workspace (created once; the registry returns an existing one). */

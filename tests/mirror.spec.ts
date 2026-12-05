@@ -530,12 +530,30 @@ describe('workspace grouping after a restart', () => {
     const prune = (ids: string[]) => ids.filter((id) => indexed.has(id))
     return {
       get sessionIds() { return prune(record) },
+      index: (id: string) => { indexed.add(id) },
       attachSession: vi.fn(async (id: string) => {
         if (!record.includes(id)) { indexed.add(id); record = [id, ...record] }
         record = prune(record)
       }),
     }
   }
+
+  it('keeps the user\'s order of host conversations across a restart', async () => {
+    const remote = new Map([
+      ['a', { header: { id: 'a', cwd: '/w', createdAt: 1 }, events: [event(0)] }],
+      ['b', { header: { id: 'b', cwd: '/w', createdAt: 2 }, events: [event(0)] }],
+      ['c', { header: { id: 'c', cwd: '/w', createdAt: 3 }, events: [event(0)] }],
+    ])
+    const connection = fakeConnection(remote)
+    const { host } = fakeStore()
+    // Dragged into a, c, b before the restart.
+    const workspace = registryAfterRestart(['a', 'c', 'b'])
+    const indexHeader = vi.fn(async (header: { id: string }) => { workspace.index(header.id) })
+    host.workspaceRegistry = { create: vi.fn(async () => workspace), indexHeader }
+    await new Mirror('box', mkdtempSync(join(tmpdir(), 'm-')), connection as never, host).sync()
+    expect(workspace.sessionIds).toEqual(['a', 'c', 'b'])
+    expect(indexHeader).toHaveBeenCalledTimes(3)
+  })
 
   it('keeps every mirrored conversation in its workspace, newest on top', async () => {
     const remote = new Map([
