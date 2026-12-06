@@ -128,6 +128,19 @@ export async function readPluginSetup(home: string, profile: string, except: rea
     const version = existsSync(installed) ? (JSON.parse(await readFile(installed, 'utf8')) as { version?: string }).version : undefined
     plugins.push({ name, source: { kind: 'npm', version: version ?? spec } })
   }
+  // The companion is this package: the host gets the version installed here, so
+  // updating dsh-remote here updates the host's companion on the next sync (a
+  // 0.3.3+ companion reloads into it, without a restart). Not in `bundles`: the
+  // host's profile lists dsh-remote itself.
+  const self = join(dir, 'node_modules', ...SELF.split('/'))
+  if (existsSync(join(self, 'package.json'))) {
+    try {
+      const real = await realpath(self)
+      plugins.push({ name: SELF, source: { kind: 'tarball', hash: (await packageContents(real)).hash }, dir: real })
+    } catch (error) {
+      skipped.push({ name: SELF, reason: error instanceof Error ? error.message : String(error) })
+    }
+  }
   // A plugin that cannot be read here stays off the host's list: the host keeps what it has of it.
   const bundles = listed.filter((name) => !skipped.some((entry) => entry.name === name))
   const patchPath = join(dir, 'cordis.patch.yml')

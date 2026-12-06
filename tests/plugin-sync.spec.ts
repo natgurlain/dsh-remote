@@ -97,6 +97,40 @@ describe('plugin sync', () => {
     expect(await readPluginSetup(home, 'missing')).toBeUndefined()
   })
 
+  it('sends this package as the companion: its code, not its bundle or settings', async () => {
+    const { home } = desktopHome()
+    const self = join(home, 'profiles', 'desktop', 'node_modules', '@natgurlain', 'dsh-remote')
+    write(join(self, 'package.json'), JSON.stringify({ name: '@natgurlain/dsh-remote', version: '9.9.9', files: ['lib'] }))
+    write(join(self, 'lib', 'index.js'), 'export const v = 1\n')
+    const setup = await readPluginSetup(home, 'desktop')
+    const companionPackage = setup?.plugins.find((p) => p.name === '@natgurlain/dsh-remote')
+    expect(companionPackage?.source).toEqual({ kind: 'tarball', hash: (await packageContents(self)).hash })
+    // The host's profile lists dsh-remote itself; this machine's settings row (its hosts) stays here.
+    expect(setup?.bundles).not.toContain('@natgurlain/dsh-remote')
+    expect(planOf(setup!).rows).not.toContain('dsh-remote')
+    // The same code is the same hash, so an unchanged companion is never reinstalled.
+    expect((await readPluginSetup(home, 'desktop'))?.plugins.find((p) => p.name === '@natgurlain/dsh-remote')?.source).toEqual(companionPackage?.source)
+
+    // On the host: installing it keeps the host's own bundle entry, and a new version changes the patch.
+    const host = hostHome()
+    const calls: string[][] = []
+    const options = { packageManager: async (args: string[]) => { calls.push(args) }, builtin: () => true }
+    const plan = planOf(setup!)
+    const hash = (companionPackage!.source as { hash: string }).hash
+    const bytes = await packPlugin(companionPackage!)
+    await storeTarball(host, '@natgurlain/dsh-remote', hash, createHash('sha256').update(bytes).digest('hex'), bytes.toString('base64'))
+    for (const other of plan.packages.filter((p) => p.source.kind === 'tarball' && p.name !== '@natgurlain/dsh-remote')) {
+      const data = Buffer.from(other.name)
+      await storeTarball(host, other.name, (other.source as { hash: string }).hash, createHash('sha256').update(data).digest('hex'), data.toString('base64'))
+    }
+    const applied = await applyPlugins({ home: host }, companion, plan, options)
+    expect(applied.installed).toContain('@natgurlain/dsh-remote')
+    expect(calls[0]).toContain(tarballPath(host, '@natgurlain/dsh-remote', hash))
+    const bundles = (): string[] => (JSON.parse(readFileSync(join(host, 'profiles', 'web', 'package.json'), 'utf8')) as { dsh: { profile: { bundles: string[] } } }).dsh.profile.bundles
+    expect(bundles()).not.toContain('@natgurlain/dsh-remote')
+    expect(readFileSync(join(host, 'profiles', 'web', 'cordis.patch.yml'), 'utf8')).toContain(`@natgurlain/dsh-remote@tgz:${hash}`)
+  })
+
   it('packs a folder plugin like npm does, with a stable content hash', async () => {
     const { home, folder } = desktopHome()
     const setup = await readPluginSetup(home, 'desktop')

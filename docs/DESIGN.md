@@ -79,7 +79,10 @@ DSH desktop app (this machine)                          SSH host
   and `plugins.sync` never overwrite each other. DSH's HMR recomposes on a bundle-list or patch
   change, so no restart; it does not notice new code in a package it already has, so the plugin
   part starts with a `# Synced plugin packages:` line naming each synced package's version or hash,
-  and an update changes the patch too. dsh-dreaming: the host's automatic dreams are off; `dreaming.sync` copies
+  and an update changes the patch too. The companion is synced the same way: the plan always
+  carries this machine's installed dsh-remote as a tarball package (not its bundle entry or its
+  settings row, which name this machine's hosts), so updating it here updates every host on the next
+  sync, hot, with no `dsh-remote upgrade`. dsh-dreaming: the host's automatic dreams are off; `dreaming.sync` copies
   the global store and each store of a placeholder folder, re-keyed to `ws-sha1(host folder)`, whole
   store at a time, before the plugin install; dsh-dreaming 0.3.4+ follows `HEAD` on disk.
 - **Approvals and questions.** Received as an answering client, re-emitted as waterfalls scoped to the
