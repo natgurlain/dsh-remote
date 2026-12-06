@@ -642,6 +642,34 @@ describe('workspace grouping after a restart', () => {
     expect(indexHeader).toHaveBeenCalledTimes(3)
   })
 
+  it('has the app show a workspace again when its host conversations were already members', async () => {
+    const remote = new Map([
+      ['a', { header: { id: 'a', cwd: '/w', createdAt: 1 }, events: [event(0)] }],
+      ['b', { header: { id: 'b', cwd: '/w', createdAt: 2 }, events: [event(0)] }],
+    ])
+    const connection = fakeConnection(remote)
+    const { host } = fakeStore()
+    // As DSH: a write that changes nothing stored announces nothing; any other write announces the workspace.
+    const announced: string[] = []
+    let record = { title: 'box · w', sessionIds: ['b', 'a'] }
+    const workspace = {
+      get title() { return record.title },
+      get sessionIds() { return record.sessionIds },
+      attachSession: vi.fn(async (id: string) => {
+        if (record.sessionIds.includes(id)) return
+        record = { ...record, sessionIds: [id, ...record.sessionIds] }
+        announced.push(record.title)
+      }),
+      setTitle: vi.fn(async (title: string) => { record = { ...record, title }; announced.push(title) }),
+    }
+    host.workspaceRegistry = { create: vi.fn(async () => workspace) }
+    await new Mirror('box', mkdtempSync(join(tmpdir(), 'm-')), connection as never, host).sync()
+    // Both were members already: attaching them announced nothing, so the app would keep them ungrouped.
+    expect(workspace.attachSession).toHaveBeenCalledTimes(2)
+    expect(announced).toEqual(['box · w'])
+    expect(record).toEqual({ title: 'box · w', sessionIds: ['b', 'a'] })
+  })
+
   it('keeps every mirrored conversation in its workspace, newest on top', async () => {
     const remote = new Map([
       ['old', { header: { id: 'old', cwd: '/w', createdAt: 1 }, events: [event(0)] }],

@@ -32,7 +32,7 @@ type Answer = { answers: Array<{ id: string; selected: string[]; custom?: string
 interface EventLike { type: string; seq: number; data: unknown; surfaceOp?: unknown; sourceEventSeqs?: unknown }
 interface LocalSession { id: string; seq: number; append(type: string, data: unknown, opts?: unknown): unknown; eventAt?(seq: number): { type: string; time?: number } | undefined }
 
-interface WorkspaceLike { id?: unknown; readonly sessionIds?: readonly string[]; attachSession(sessionId: string): Promise<void> }
+interface WorkspaceLike { id?: unknown; readonly title?: string; readonly sessionIds?: readonly string[]; attachSession(sessionId: string): Promise<void>; setTitle?(title: string): Promise<void> }
 
 export interface MirrorHost {
   sessions: {
@@ -267,7 +267,30 @@ export class Mirror {
         }
       }
     }
+    await this.announceWorkspaces()
     this.host.log(`${this.alias}: mirroring ${String(this.mirrors.size)} conversations`)
+  }
+
+  /**
+   * Have the app show each host workspace's conversations again.
+   *
+   * The app loads a workspace's members once, counting only the sessions it
+   * knows then; host conversations go live seconds later. Grouping them
+   * changes nothing the registry stores when they were already members (the
+   * usual case after a restart), so it sends no change and the sidebar kept
+   * them under "Ungrouped" until the window was reloaded. Writing a
+   * workspace's title unchanged is a stored change: the registry announces the
+   * workspace and the app reads its members anew, now including them.
+   */
+  private async announceWorkspaces(): Promise<void> {
+    for (const workspace of new Set(this.workspaces.values())) {
+      if (workspace?.setTitle === undefined || typeof workspace.title !== 'string') continue
+      try {
+        await workspace.setTitle(workspace.title)
+      } catch (error) {
+        this.host.log(`${this.alias}: showing workspace ${workspace.title}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
   }
 
   /**
