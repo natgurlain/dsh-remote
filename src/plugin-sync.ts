@@ -335,6 +335,12 @@ export async function readModelsSection(home: string): Promise<string> {
 }
 
 /** Write the host's profile patch from its parts: model rows, plugin rows, the companion's row. */
+/** A patch comment naming each synced package as installed (`name@npm:1.2.3`, `name@tgz:<hash>`). */
+export function packagesLine(installed: Readonly<Record<string, string>>): string {
+  const entries = Object.entries(installed).sort(([a], [b]) => a.localeCompare(b)).map(([name, how]) => `${name}@${how}`)
+  return entries.length === 0 ? '' : `# Synced plugin packages: ${entries.join(' ')}\n`
+}
+
 export async function writeHostPatch(home: string, companion: { socket: string; version: string }): Promise<boolean> {
   const plugins = existsSync(pluginsSection(home)) ? await readFile(pluginsSection(home), 'utf8') : ''
   const next = composeHostPatch(await readModelsSection(home), companion.socket, companion.version, plugins)
@@ -393,8 +399,10 @@ export async function applyPlugins(
     await writeAtomic(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
     changed = true
   }
-  // Rows after bundles: a row configures a plugin its bundle mounts.
-  if (await writeAtomic(pluginsSection(home), plan.rows)) changed = true
+  // Rows after bundles: a row configures a plugin its bundle mounts. The
+  // packages line makes a new version of an installed plugin change the
+  // patch too: DSH reloads plugins only when its bundles or patch change.
+  if (await writeAtomic(pluginsSection(home), `${packagesLine(state.installed)}${plan.rows}`)) changed = true
   if (await writeHostPatch(home, companion)) changed = true
   await writeAtomic(statePath, `${JSON.stringify(state, null, 2)}\n`)
   return { changed, need: [], installed: toInstall.map((p) => p.name), removed: toRemove, missing }

@@ -152,6 +152,23 @@ describe('plugin sync', () => {
     expect((await applyPlugins({ home: host }, companion, plan, options)).changed).toBe(false)
     expect(calls).toEqual([])
 
+    // A new version of an installed plugin, same bundles and rows: the patch must
+    // still change, because DSH reloads plugin code only on a bundles or patch change.
+    expect(patch()).toContain(`# Synced plugin packages: @me/my-plugin@tgz:${hash} @natgurlain/dsh-dreaming@npm:0.3.4`)
+    const newer = 'c'.repeat(64)
+    const bytes2 = Buffer.from('tarball v2')
+    await storeTarball(host, '@me/my-plugin', newer, createHash('sha256').update(bytes2).digest('hex'), bytes2.toString('base64'))
+    const before = patch()
+    const updated: PluginPlan = { ...plan, packages: plan.packages.map((p) => p.name === '@me/my-plugin' ? { ...p, source: { kind: 'tarball', hash: newer } } : p) }
+    expect(await applyPlugins({ home: host }, companion, updated, options)).toMatchObject({ changed: true, installed: ['@me/my-plugin'] })
+    expect(patch()).not.toBe(before)
+    expect(patch()).toContain(`@me/my-plugin@tgz:${newer}`)
+    expect(manifest().dsh.profile.bundles).toEqual(['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@host/own', '@natgurlain/dsh-dreaming', '@me/my-plugin'])
+    // Back to the first version for the steps below.
+    expect((await applyPlugins({ home: host }, companion, plan, options)).changed).toBe(true)
+    expect(patch()).toBe(before)
+    calls.length = 0
+
     // A model change keeps the plugin rows.
     await applyModels(host, companion, '- id: llm-b\n  name: x\n', [])
     expect((parse(patch()) as Array<{ id?: string; insert?: Array<{ id: string }> }>).map((row) => row.id ?? row.insert?.[0]?.id)).toEqual(['llm-b', 'dreaming', 'dsh-remote-host'])
