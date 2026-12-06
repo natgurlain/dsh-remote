@@ -256,7 +256,16 @@ export class Mirror {
     for (const summary of [...list].sort((a, b) => created(a) - created(b))) {
       const existing = this.mirrors.get(summary.id)
       if (existing === undefined) await this.ensure(summary)
-      else await this.catchUp(summary.id)
+      else {
+        // One chat the host cannot read must not fail the whole connection:
+        // this runs during the handshake, so a throw here reconnected in a loop
+        // and nothing after it (plugin sync included) ever ran.
+        try {
+          await this.catchUp(summary.id)
+        } catch (error) {
+          this.host.log(`${this.alias}: reading ${summary.id}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
     }
     this.host.log(`${this.alias}: mirroring ${String(this.mirrors.size)} conversations`)
   }

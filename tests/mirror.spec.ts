@@ -587,6 +587,28 @@ describe('mirror log integrity', () => {
   })
 })
 
+describe('a chat the host cannot read', () => {
+  it('is skipped on reconnect instead of failing the connection', async () => {
+    const remote = new Map([
+      ['bad', { header: { id: 'bad', cwd: '/w', createdAt: 1 }, events: [event(0)] }],
+      ['good', { header: { id: 'good', cwd: '/w', createdAt: 2 }, events: [event(0)] }],
+    ])
+    const connection = fakeConnection(remote)
+    const { host, sessions } = fakeStore()
+    const mirror = new Mirror('box', mkdtempSync(join(tmpdir(), 'm-')), connection as never, host)
+    await mirror.sync()
+    remote.get('good')!.events.push(event(1, 'turn/end'))
+    const read = connection.request.getMockImplementation()!
+    connection.request.mockImplementation(async (method, params) => {
+      if (method === 'session.read' && params.sessionId === 'bad') throw new Error('failed to read stored session bad')
+      return read(method, params)
+    })
+    // The reconnect handshake runs sync(); before the fix the bad chat threw out of it.
+    await expect(mirror.sync()).resolves.toBeUndefined()
+    expect(sessions.get('good')!.log.map((e) => e.type)).toEqual(['user/message', 'turn/end'])
+  })
+})
+
 describe('workspace grouping after a restart', () => {
   /** Like DSH's workspace registry: stored members, checked against the headers it indexed; every change prunes the rest. */
   function registryAfterRestart(stored: string[]) {
