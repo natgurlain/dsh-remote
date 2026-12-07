@@ -122,6 +122,47 @@ describe('host logs kept here', () => {
     await vi.waitFor(() => { expect(existsSync(join(root, 'box', 'logs', 's1.json.gz'))).toBe(false) })
   })
 
+  it('keeps the copy current while connected, with the host\'s times and header', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const root = mkdtempSync(join(tmpdir(), 'dsh-remote-cache-'))
+      const remote = new Map([['s1', { header: { id: 's1', cwd: '/p', origin: 'subagent' }, events: [event(0, 'session/start')] as Array<Record<string, unknown>> }]])
+      const connection = fakeConnection(remote, true)
+      const mirror = new Mirror('box', root, connection as never, fakeStore().host)
+      await connection.onConnected?.()
+      const cache = new LogCache(join(root, 'box', 'logs'))
+      const push = (e: Record<string, unknown>) => { remote.get('s1')!.events.push(e); connection.push('session.event', { sessionId: 's1', event: e }) }
+      const reads = () => connection.request.mock.calls.filter((c) => c[0] === 'session.read').length
+      await vi.waitFor(async () => { expect((await cache.read('s1'))?.events).toHaveLength(1) })
+
+      // A long turn: copied every two minutes, not per event.
+      push(event(1, 'turn/start'))
+      push(event(2, 'assistant/message', { time: 42 }))
+      await vi.advanceTimersByTimeAsync(119_000)
+      expect(reads()).toBe(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      await vi.waitFor(async () => { expect((await cache.read('s1'))?.events).toHaveLength(3) })
+      expect((await cache.read('s1'))?.events[2]?.time).toBe(42)
+      expect((await cache.read('s1'))?.header).toEqual({ id: 's1', cwd: '/p', origin: 'subagent' })
+      expect(reads()).toBe(2)
+
+      // The end of a turn: soon. A failed read is tried again.
+      connection.request.mockRejectedValueOnce(new Error('not connected'))
+      push(event(3, 'turn/end'))
+      await vi.advanceTimersByTimeAsync(5_000)
+      await vi.waitFor(() => { expect(reads()).toBe(3) })
+      await vi.waitFor(() => { expect(vi.getTimerCount()).toBeGreaterThan(0) })
+      await vi.advanceTimersByTimeAsync(120_000)
+      await vi.waitFor(async () => { expect((await cache.read('s1'))?.events).toHaveLength(4) })
+
+      push(event(4, 'turn/start'))
+      mirror.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('catches up a live mirror with only what is new', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-remote-cache-'))
     const remote = new Map([['s1', { header: { id: 's1', cwd: '/p' }, events: [event(0, 'session/start'), event(1)] as Array<Record<string, unknown>> }]])

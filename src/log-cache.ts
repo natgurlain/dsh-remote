@@ -2,7 +2,9 @@
  * This machine's copy of each host conversation's log, so a restart reads
  * only what is new (`session.read` with `afterSeq`) instead of every log in
  * full over SSH. The host's log stays the record: a copy that no longer
- * matches it is replaced by the full log.
+ * matches it is replaced by the full log. Copies are kept current while
+ * connected and carry the host's session header, so other plugins can read
+ * them too (dsh-token-usage counts host conversations from these files).
  *
  * @module @natgurlain/dsh-remote/log-cache
  */
@@ -20,6 +22,8 @@ const unzip = promisify(gunzip)
 interface Cached {
   events: SessionLog['events']
   inheritedEventCount: number
+  /** The host's session header, with the folder on the host. */
+  header?: Record<string, unknown>
 }
 
 const safe = (id: string): boolean => /^[A-Za-z0-9._-]+$/.test(id)
@@ -49,7 +53,7 @@ export class LogCache {
   /** Keep a copy of a log (queued; never blocks the caller). */
   write(id: string, log: Cached): Promise<void> {
     if (!safe(id)) return Promise.resolve()
-    const data = { events: log.events, inheritedEventCount: log.inheritedEventCount }
+    const data = { ...(log.header === undefined ? {} : { header: log.header }), events: log.events, inheritedEventCount: log.inheritedEventCount }
     this.writing = this.writing.then(async () => {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 })
       const path = this.file(id)

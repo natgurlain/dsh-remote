@@ -78,8 +78,14 @@ function surfaceOpts(event: EventLike): Record<string, unknown> | undefined {
   return { surfaceOp: event.surfaceOp, ...(event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs }) }
 }
 
+/** How long after a new event a conversation's copy here is brought up to date: soon once a turn ended, else at most this often. */
+const COPY_AFTER_TURN_MS = 5_000
+const COPY_EVERY_MS = 120_000
+
 export class Mirror {
-  private readonly mirrors = new Map<string, { session: LocalSession; detach: () => void; remoteCwd: string; agent?: RemoteAgent; started: boolean }>()
+  /** Conversations with events their copy here lacks, and when each is brought up to date. */
+  private readonly stale = new Map<string, { timer: ReturnType<typeof setTimeout>; due: number }>()
+  private readonly mirrors = new Map<string, { session: LocalSession; header: Record<string, unknown>; detach: () => void; remoteCwd: string; agent?: RemoteAgent; started: boolean }>()
   /** Placeholder folder → host folder, kept on disk so new sessions in a placeholder workspace find their host folder. */
   private readonly folders = new Map<string, string>()
   /** This machine's copy of each host log, so a restart reads only what is new. */
@@ -238,6 +244,8 @@ export class Mirror {
 
   dispose(): void {
     for (const off of this.offs) off()
+    for (const { timer } of this.stale.values()) clearTimeout(timer)
+    this.stale.clear()
     for (const id of [...this.asking.keys()]) this.withdraw(id)
     for (const { detach, agent } of this.mirrors.values()) {
       detach()
@@ -380,9 +388,9 @@ export class Mirror {
       this.host.sessions.announce(session)
       const agent = this.standIn(session, summary.running)
       const started = log.events.some((e) => e.type === 'turn/start')
-      this.mirrors.set(summary.id, { session, detach, remoteCwd, started, ...(agent === undefined ? {} : { agent }) })
+      this.mirrors.set(summary.id, { session, header: summary.header, detach, remoteCwd, started, ...(agent === undefined ? {} : { agent }) })
       for (const event of log.events) this.host.onEvent?.(summary.id, event as unknown as EventLike)
-      void this.cache.write(summary.id, log)
+      void this.cache.write(summary.id, { ...log, header: summary.header })
     } catch (error) {
       this.host.log(`${this.alias}: cannot mirror ${summary.id}: ${error instanceof Error ? error.message : String(error)}`)
       return
@@ -493,6 +501,7 @@ export class Mirror {
   private appendOne(sessionId: string, session: LocalSession, event: EventLike): void {
     if (event.type === 'turn/start') { const m = this.mirrors.get(sessionId); if (m !== undefined) m.started = true }
     this.host.onEvent?.(sessionId, event)
+    this.copyLater(sessionId, event.type === 'turn/end' ? COPY_AFTER_TURN_MS : COPY_EVERY_MS)
     try {
       const opts = surfaceOpts(event)
       this.copying = true
@@ -502,6 +511,34 @@ export class Mirror {
       this.host.log(`${this.alias}: ${sessionId} event ${String(event.seq)} (${event.type}): ${error instanceof Error ? error.message : String(error)}`)
     } finally {
       this.copying = false
+    }
+  }
+
+  /** Bring a conversation's copy here up to date within `delay` (an earlier plan stands). */
+  private copyLater(sessionId: string, delay: number): void {
+    const due = Date.now() + delay
+    const planned = this.stale.get(sessionId)
+    if (planned !== undefined && planned.due <= due) return
+    if (planned !== undefined) clearTimeout(planned.timer)
+    const timer = setTimeout(() => { void this.copy(sessionId) }, delay)
+    timer.unref?.()
+    this.stale.set(sessionId, { timer, due })
+  }
+
+  /**
+   * Add what is new on the host to the copy here. Read from the host, not
+   * from the mirror: appending there gives an event this machine's time.
+   */
+  private async copy(sessionId: string): Promise<void> {
+    this.stale.delete(sessionId)
+    const mirror = this.mirrors.get(sessionId)
+    if (mirror === undefined) return
+    try {
+      const { log, fromCache } = await readWithCache((params) => this.connection.request('session.read', params), this.cache, sessionId)
+      if (log.events.length > fromCache) await this.cache.write(sessionId, { ...log, header: mirror.header })
+    } catch {
+      // Not connected, or the host cannot read it now: try again later.
+      if (this.mirrors.has(sessionId)) this.copyLater(sessionId, COPY_EVERY_MS)
     }
   }
 

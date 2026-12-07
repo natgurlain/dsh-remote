@@ -63,6 +63,9 @@ DSH desktop app (this machine)                          SSH host
   catch-up `session.read` carries `afterSeq` and that event's time, and the host sends only later
   events while that event is still its own (`from` in the answer), else the whole log. 44 jupyter
   conversations: 87 MB and ~70 s per app start before, 3 KB and ~4 s after.
+  While connected a copy is brought up to date 5 s after a turn ends and every 2 minutes during one,
+  read from the host (a mirrored event carries this machine's time), with the host's session header:
+  dsh-token-usage counts host conversations from these files.
 - **Local plugins.** A mirror's log must stay the host's, seq for seq, so the mirror declines every
   append that is not a host event (logged once per type). Plugins here that would act on a host
   conversation are routed instead: the title service skips it; goal changes and slash commands
