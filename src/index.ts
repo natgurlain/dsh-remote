@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
 import { HostConnection } from './connection.ts'
+import { LINK_SERVICE, linkHost, PluginLink, type LinkConnection } from './link.ts'
 import { Mirror, type MirrorHost } from './mirror.ts'
 import { ModelSync } from './model-sync.ts'
 import { DEFAULT_EXCEPT, PluginSync } from './plugin-sync.ts'
@@ -28,6 +29,9 @@ import { PortForwarder, TerminalHub } from './panels.ts'
 export const name = 'dsh-remote'
 export const inject = ['sessions', 'workspaceRegistry', 'agents', 'sessionController']
 
+/** The channel dsh-browser-agent serves here: the user's browser, with their logins. */
+const BROWSER_CHANNEL = 'browser'
+
 export interface HostConfig {
   /** OpenSSH host alias. */
   alias: string
@@ -37,8 +41,10 @@ export interface HostConfig {
   modelsFrom?: string
   /** Whether the host gets this machine's plugins too; default true. */
   syncPlugins?: boolean
-  /** Plugins the host does not get; default the browser bridge (it drives this machine's browser). */
+  /** Plugins the host does not get; default none. */
   pluginsExcept?: string[]
+  /** Whether agents on the host may use the browser on this machine (through dsh-browser-agent); default false. */
+  shareBrowser?: boolean
 }
 
 export interface Config {
@@ -55,6 +61,7 @@ export const Config: z<Config> = z.object({
     syncPlugins: z.boolean(),
     // Schemastery fills an unset array with [], so the default lives here, not at the use.
     pluginsExcept: z.array(z.string()).default([...DEFAULT_EXCEPT]),
+    shareBrowser: z.boolean(),
   })).default([]),
   root: z.string(),
 }) as z<Config>
@@ -64,6 +71,7 @@ interface Ctx {
   get(name: string): unknown
   emit(name: string, payload: unknown): void
   effect(setup: () => () => void, label?: string): void
+  provide(name: string, value: unknown): unknown
   logger(name: string): { info(message: string): void; warn(message: string): void }
 }
 
@@ -72,6 +80,9 @@ export function apply(rawCtx: unknown, config: Config): void {
   const logger = ctx.logger('dsh-remote')
   const root = config.root ?? join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'remote')
   const routed: RoutedHost[] = []
+  // Calls between plugins here and on the hosts (link.ts), as a service for plugins here.
+  const link = new PluginLink('app')
+  ctx.provide(LINK_SERVICE, link)
   // The app's own commands, routed to a host when they are about its conversations or folders.
   // Uploads the app staged for a host conversation's prompt, read back from its attachment store.
   const readReceipt: ReceiptReader = async (sessionId, receiptId) => {
@@ -127,8 +138,15 @@ export function apply(rawCtx: unknown, config: Config): void {
       })
       const entry: RoutedHost = { alias: host.alias, mirror, connection, terminals: new TerminalHub(connection) }
       // Previews: the host's listening ports on the same ports here.
-      new PortForwarder(host.alias, connection, (message) => { logger.info(message); file('info', message) })
+      const forwarder = new PortForwarder(host.alias, connection, (message) => { logger.info(message); file('info', message) })
       routed.push(entry)
+      const stopLink = linkHost(link, connection as unknown as LinkConnection, {
+        name: host.alias,
+        forwardedPorts: () => forwarder.ports,
+        refuse: (channel) => channel === BROWSER_CHANNEL && host.shareBrowser !== true
+          ? `this computer does not share its browser with ${host.alias} (the user can allow it there: dsh-remote share-browser ${host.alias})`
+          : undefined,
+      })
       connection.onState((state) => {
         if (state === 'connected' && connection.hello !== undefined) router.noteHome(host.alias, connection.hello.home)
       })
@@ -152,6 +170,7 @@ export function apply(rawCtx: unknown, config: Config): void {
       }
       connection.start()
       return () => {
+        stopLink()
         stopModels()
         stopPlugins()
         dreaming.stop()

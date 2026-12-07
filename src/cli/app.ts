@@ -41,10 +41,30 @@ export function withHost(text: string, host: AppHost): string {
     items.push(row)
   }
   const current = (row.getIn(['config', 'hosts']) as YAMLSeq | undefined)?.toJSON() as AppHost[] | undefined
+  // Settings the user gave the host (shareBrowser, pluginsExcept, …) stay when setup or upgrade runs again.
+  const known = (current ?? []).find((entry) => entry.alias === host.alias)
   const hosts = (current ?? []).filter((entry) => entry.alias !== host.alias)
-  hosts.push(host)
+  hosts.push({ ...known, ...host })
   row.setIn(['config', 'hosts'], doc.createNode(hosts))
   return doc.toString({ lineWidth: 0 })
+}
+
+/** Patch text with the host allowed to use this machine's browser, or not. */
+export function withSharedBrowser(text: string, alias: string, shared: boolean): string {
+  const doc = parseDocument(text, YAML_OPTIONS) as unknown as Document
+  const list = doc.contents as unknown
+  const row = isSeq(list) ? (list.items as unknown[]).find((item) => isMap(item) && item.get('id') === PLUGIN_ROW_ID) as YAMLMap | undefined : undefined
+  const hosts = row?.getIn(['config', 'hosts']) as YAMLSeq | undefined
+  const entry = hosts?.items.find((item) => isMap(item) && item.get('alias') === alias) as YAMLMap | undefined
+  if (entry === undefined) throw new Error(`${alias} is not set up; run \`dsh-remote setup ${alias}\``)
+  if (shared) entry.set('shareBrowser', true)
+  else entry.delete('shareBrowser')
+  return doc.toString({ lineWidth: 0 })
+}
+
+export async function shareBrowserInProfile(home: string, profile: string, alias: string, shared: boolean): Promise<void> {
+  const path = join(home, 'profiles', profile, 'cordis.patch.yml')
+  await writeFile(path, withSharedBrowser(existsSync(path) ? await readFile(path, 'utf8') : '', alias, shared))
 }
 
 /** Patch text without `alias` in the dsh-remote row. */

@@ -226,10 +226,12 @@ describe('plugin sync', () => {
 })
 
 describe('the host entry', () => {
-  it('leaves the browser bridge out unless the entry says otherwise', () => {
-    const parse = Config as unknown as (value: unknown) => { hosts: Array<{ pluginsExcept?: string[] }> }
-    expect(parse({ hosts: [{ alias: 'a', socket: '/s' }] }).hosts[0]?.pluginsExcept).toEqual(['@natgurlain/dsh-browser-agent'])
-    expect(parse({ hosts: [{ alias: 'a', socket: '/s', pluginsExcept: [] }] }).hosts[0]?.pluginsExcept).toEqual([])
+  it('leaves no plugin out unless the entry says so, and does not share the browser', () => {
+    const parse = Config as unknown as (value: unknown) => { hosts: Array<{ pluginsExcept?: string[]; shareBrowser?: boolean }> }
+    const plain = parse({ hosts: [{ alias: 'a', socket: '/s' }] }).hosts[0]
+    expect(plain?.pluginsExcept).toEqual([])
+    expect(plain?.shareBrowser).not.toBe(true)
+    expect(parse({ hosts: [{ alias: 'a', socket: '/s', pluginsExcept: ['x'] }] }).hosts[0]?.pluginsExcept).toEqual(['x'])
   })
 })
 

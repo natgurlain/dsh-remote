@@ -18,6 +18,7 @@ import { HostServices } from './host-services.ts'
 import { applyModels } from './model-sync.ts'
 import { applyPlugins, storeTarball, type PluginPlan } from './plugin-sync.ts'
 import { applyMemory, type MemoryStoreCopy } from './dreaming-sync.ts'
+import { HostLink, LINK_SERVICE, PluginLink, type LinkMessage } from './link.ts'
 import { InteractionAborted, InteractionRelay } from './interactions.ts'
 import { encode, FORWARDED, LineDecoder, PROTOCOL_VERSION, type Frame, type ListeningPort, type RemoteListing, type RemoteSessionSummary } from './protocol.ts'
 
@@ -101,6 +102,7 @@ interface Ctx {
   agents: { get(id: string): AgentLike | undefined }
   on(event: string, listener: (...args: never[]) => unknown, options?: { prepend?: boolean }): () => void
   effect(setup: () => () => void, label?: string): void
+  provide(name: string, value: unknown): unknown
   logger(name: string): { info(message: string): void; warn(message: string): void }
   get(name: string): unknown
 }
@@ -186,6 +188,14 @@ export function apply(rawCtx: unknown, config: Config): void {
     if (!socket.destroyed) socket.write(encode({ event, data }))
   }, liveAgent)
 
+  // Calls between plugins here and in the app (link.ts), as a service for plugins on this host.
+  const link = new HostLink(new PluginLink('host'), (client, message) => {
+    const socket = client as Socket
+    if (!socket.destroyed) socket.write(encode({ event: 'link', data: message }))
+  })
+  ctx.provide(LINK_SERVICE, link.link)
+  ctx.effect(() => () => { link.dispose() }, 'dsh-remote host link')
+
   // Ports the user's processes listen on, for the app's same-port forwards (polled: Linux has no listen events).
   let ports: ListeningPort[] = []
   const samePorts = (a: ListeningPort[], b: ListeningPort[]): boolean => a.length === b.length && a.every((p, i) => p.port === b[i]!.port && p.address === b[i]!.address)
@@ -209,6 +219,8 @@ export function apply(rawCtx: unknown, config: Config): void {
   }, 'dsh-remote host panels')
 
   const handle = async (method: string, params: Record<string, unknown>, socket: Socket): Promise<unknown> => {
+    // First and without waiting, so a cancel never overtakes its call.
+    if (method === 'link') { link.receive(socket, params as unknown as LinkMessage); return null }
     const panel = await panels.handle(method, params, socket)
     if (panel !== undefined) return panel.result
     const service = await services.handle(method, params, socket)
@@ -342,8 +354,8 @@ export function apply(rawCtx: unknown, config: Config): void {
         socket.destroy()
       }
     })
-    socket.on('close', () => { clients.delete(socket); panels.drop(socket); services.drop(socket) })
-    socket.on('error', () => { clients.delete(socket); panels.drop(socket); services.drop(socket) })
+    socket.on('close', () => { clients.delete(socket); panels.drop(socket); services.drop(socket); link.drop(socket) })
+    socket.on('error', () => { clients.delete(socket); panels.drop(socket); services.drop(socket); link.drop(socket) })
   }
 
   ctx.effect(() => {

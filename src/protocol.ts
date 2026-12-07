@@ -12,6 +12,7 @@
  */
 
 import type { MemoryStoreCopy } from './dreaming-sync.ts'
+import type { LinkMessage } from './link.ts'
 import type { PluginPlan, PluginsApplied } from './plugin-sync.ts'
 
 export const PROTOCOL_VERSION = 3
@@ -115,6 +116,8 @@ export interface Methods {
   'plugins.upload': { params: { name: string; hash: string; sha256: string; data: string }; result: null }
   /** dsh-dreaming's memory, copied from this machine. */
   'dreaming.sync': { params: { stores: MemoryStoreCopy[] }; result: { changed: string[]; removed: string[] } }
+  /** One message between plugins of this machine and of the host (link.ts). */
+  link: { params: LinkMessage; result: null }
 }
 
 export const FILES_METHODS = ['read', 'readBytes', 'stat', 'list', 'search'] as const
@@ -214,6 +217,8 @@ export interface Pushes {
   'term.exit': { terminalId: string; exitCode: number | null; signal: string | null; error?: string }
   /** The ports the user's processes listen on now (sent on subscribe and on every change). */
   'ports.changed': { ports: ListeningPort[] }
+  /** One message between plugins of the host and of this machine (link.ts); sent only to an app that said hello. */
+  link: LinkMessage
 }
 
 /** One question as DSH asks it (`AskUserQuestionItem`). */

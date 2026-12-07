@@ -14,8 +14,7 @@
  *   writes the bundle list and config rows. DSH reloads a profile's bundles
  *   and patch live, so no restart.
  * - Plugins the host had of its own are left alone; so are those this
- *   machine excludes (`pluginsExcept`, by default the browser bridge, which
- *   drives this machine's browser).
+ *   machine excludes (`pluginsExcept`, by default none).
  *
  * @module @natgurlain/dsh-remote/plugin-sync
  */
@@ -34,8 +33,8 @@ import { parseEntries, providerRows, YAML_OPTIONS, type Entry } from './cli/prof
 
 /** This plugin: the host runs its own companion, never a copy of this machine's. */
 export const SELF = '@natgurlain/dsh-remote'
-/** Left out unless the host entry says otherwise: it drives this machine's browser. */
-export const DEFAULT_EXCEPT = ['@natgurlain/dsh-browser-agent']
+/** Left out unless the host entry says otherwise. */
+export const DEFAULT_EXCEPT: readonly string[] = []
 export const DREAMING = '@natgurlain/dsh-dreaming'
 
 /** How the host gets a plugin. */

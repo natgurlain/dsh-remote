@@ -88,6 +88,12 @@ DSH desktop app (this machine)                          SSH host
   sync, hot, with no `dsh-remote upgrade`. dsh-dreaming: the host's automatic dreams are off; `dreaming.sync` copies
   the global store and each store of a placeholder folder, re-keyed to `ws-sha1(host folder)`, whole
   store at a time, before the plugin install; dsh-dreaming 0.3.4+ follows `HEAD` on disk.
+- **Calls between plugins (`src/link.ts`).** A plugin that runs on both sides reads the DSH service
+  `dshRemoteLink`, serves a named channel and calls it at the other end, in both directions. The
+  app says hello first (method `link`; the host's messages are the push `link`), so older versions
+  on either side are never called. A lost connection ends every call at once, on both sides.
+  dsh-browser-agent uses the channel `browser` for agents here that need the user's browser; the
+  app refuses it unless the host's entry has `shareBrowser: true`.
 - **Approvals and questions.** Received as an answering client, re-emitted as waterfalls scoped to the
   stand-in Agent, answered locally, returned to the remote.
 - **Panels.** Terminal: per session through the stand-in Agent's ctx (subprocess provider backed by the

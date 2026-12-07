@@ -10,6 +10,7 @@
  *   dsh-remote status <alias>  what is running
  *   dsh-remote stop <alias>    close the window's tunnel (--server also stops DSH there)
  *   dsh-remote doctor <alias>  check everything
+ *   dsh-remote share-browser <alias>  let agents there use the browser here (--off: no longer)
  *   dsh-remote upgrade <alias> follow a new DSH version
  *   dsh-remote remove <alias>  stop everything and forget the host
  *
@@ -28,7 +29,7 @@ import {
   companionSocket, hostDshVersion, runningConversations, hostKeyNames, hostLayout, hostPatch, installCompanion, installDsh, installNode, installPnpm, serverState, serverUrl,
   SERVICE, startServer, stopServer, writeKeys, writeProfile, type HostLayout,
 } from './host.ts'
-import { addHostToProfile, packSelf, removeHostFromProfile } from './app.ts'
+import { addHostToProfile, packSelf, removeHostFromProfile, shareBrowserInProfile } from './app.ts'
 import { readKeys, readModelSetup } from './models.ts'
 import { assess, preflight } from './preflight.ts'
 import { startTunnel, stopTunnel, tunnelPaths, tunnelUp, writeTunnelConfig } from './tunnel.ts'
@@ -296,6 +297,7 @@ const USAGE = [
   '       dsh-remote status <alias>',
   '       dsh-remote stop <alias> [--server]',
   '       dsh-remote doctor <alias>',
+  '       dsh-remote share-browser <alias> [--off]',
   '       dsh-remote upgrade <alias> [--force]',
   '       dsh-remote remove <alias> --yes',
 ]
@@ -314,6 +316,7 @@ export async function main(argv: readonly string[]): Promise<number> {
       keys: { type: 'string' },
       browser: { type: 'string' },
       server: { type: 'boolean' },
+      off: { type: 'boolean' },
       yes: { type: 'boolean' },
       force: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
@@ -348,6 +351,14 @@ export async function main(argv: readonly string[]): Promise<number> {
       return 0
     case 'doctor':
       return await doctor(validAlias(aliasArg)) ? 0 : 1
+    case 'share-browser': {
+      const alias = validAlias(aliasArg)
+      await shareBrowserInProfile(dshHome(), 'desktop', alias, values.off !== true)
+      out(values.off === true
+        ? `Agents on ${alias} can no longer use the browser here.`
+        : `Agents on ${alias} can use the browser here, with your logins, through dsh-browser-agent. It asks before it acts as that conversation's permission setting says. To stop: dsh-remote share-browser ${alias} --off`)
+      return 0
+    }
     case 'upgrade': {
       const alias = validAlias(aliasArg)
       const previous = await readState(alias)
