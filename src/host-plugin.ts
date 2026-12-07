@@ -268,6 +268,13 @@ export function apply(rawCtx: unknown, config: Config): void {
         if (call === undefined) throw new Error(`this host's goals have no ${method}`)
         return json(await call.call(goals, agent, ...params.args) ?? null)
       }
+      case 'team.setEnabled': {
+        if (typeof params.sessionId !== 'string' || typeof params.enabled !== 'boolean') throw new Error('sessionId and enabled are required')
+        const teams = ctx.get('agentTeams') as { setEnabled(agent: unknown, enabled: boolean): Promise<void> } | undefined
+        if (teams === undefined) throw new Error('agent teamwork is not available on this host')
+        await teams.setEnabled(await liveAgent(params.sessionId), params.enabled)
+        return null
+      }
       case 'command.list': {
         if (typeof params.sessionId !== 'string') throw new Error('sessionId is required')
         const commands = ctx.get('commands') as { list(agent: unknown): unknown[] } | undefined

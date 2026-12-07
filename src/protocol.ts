@@ -66,6 +66,8 @@ export interface Methods {
   'session.fork': { params: Record<string, unknown> & { sessionId: string }; result: unknown }
   /** A goals-service call for a conversation's live agent on the host (`create`, `get`, `edit`, `pause`, `resume`, `complete`, `clear`). */
   'goal.call': { params: { sessionId: string; method: string; args: unknown[] }; result: unknown }
+  /** Turn agent teamwork on or off for a conversation (`agentTeams.setEnabled` on the host). */
+  'team.setEnabled': { params: { sessionId: string; enabled: boolean }; result: null }
   /** Run one slash command (`/goal`, `/compact`, …) for a conversation on the host; its result as the app's command result. */
   /** The slash commands a conversation's agent offers on the host (the composer's command menu). */
   'command.list': { params: { sessionId: string }; result: unknown[] }

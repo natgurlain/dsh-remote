@@ -466,6 +466,24 @@ describe('this app\'s plugins and host conversations', () => {
     router.dispose()
   })
 
+  it('turns agent teamwork on for a host conversation on the host', async () => {
+    const { Router } = await import('../src/router.ts')
+    const local: unknown[] = []
+    class Teams { async setEnabled(agent: { id: string }, enabled: boolean) { local.push([agent.id, enabled]) } }
+    const teams = new Teams()
+    const request = vi.fn(async () => null)
+    const router = new Router('/r', [{ alias: 'box', mirror, connection: { request } as never }], () => undefined)
+    router.routeTeams(teams)
+    await teams.setEnabled({ id: 'remote-1' }, true)
+    expect(request).toHaveBeenCalledWith('team.setEnabled', { sessionId: 'remote-1', enabled: true })
+    await teams.setEnabled({ id: 'local-1' }, true)
+    expect(local).toEqual([['local-1', true]])
+    // What the host refuses reaches the switch as an error instead of silence.
+    request.mockRejectedValueOnce(new Error('change Team mode from the root Session'))
+    await expect(teams.setEnabled({ id: 'remote-1' }, false)).rejects.toThrow('root Session')
+    router.dispose()
+  })
+
   it('shows the host\'s goal activation without arming this app\'s driver', async () => {
     const { Router } = await import('../src/router.ts')
     const emitted: unknown[] = []

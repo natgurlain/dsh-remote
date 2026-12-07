@@ -507,6 +507,23 @@ export class Router {
   }
 
   /**
+   * The "Enable agent teamwork" switch of a host conversation is the host's:
+   * its agents get the team tools and its log records the choice. Run here
+   * it only tried to write `team/mode` into the mirror, which declines it, so
+   * the switch stayed off without an error. The mirror shows the choice once
+   * the host's event arrives.
+   */
+  routeTeams(service: object): void {
+    const self = this
+    this.patch(Object.getPrototypeOf(service) as object, 'setEnabled', (original) => function (this: unknown, ...args: never[]) {
+      const [agent, enabled] = args as unknown as [{ id?: unknown } | undefined, boolean]
+      const host = self.ownerOf(agent?.id)
+      if (host === undefined) return Reflect.apply(original, this, args)
+      return host.connection.request('team.setEnabled', { sessionId: agent!.id as string, enabled }).then(() => undefined)
+    })
+  }
+
+  /**
    * Slash commands (`/goal`, `/compact`, …) of a host conversation are the
    * host agent's: DSH registers them per composed agent, and the stand-in is
    * not one, so here its menu would be empty and `/goal …` would go to the
