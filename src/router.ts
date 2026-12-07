@@ -18,11 +18,12 @@
  * @module @natgurlain/dsh-remote/router
  */
 
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import type { Mirror } from './mirror.ts'
 import type { HostConnection } from './connection.ts'
-import { FORWARDED, fromWire, toWire, type FilesMethod, type RemoteListing } from './protocol.ts'
+import { FILES_METHODS, FORWARDED, fromWire, SERVICE_CALLS, SERVICE_STREAMS, toWire, type ServiceCall, type FilesMethod, type RemoteListing } from './protocol.ts'
 import { PathMap, RemoteSubprocess, type TerminalHub } from './panels.ts'
 
 export interface RoutedHost {
@@ -298,7 +299,7 @@ export class Router {
         }
       })
     }
-    for (const method of ['read', 'readBytes', 'stat', 'list'] as const) unary(method)
+    for (const method of FILES_METHODS) unary(method)
     this.patch(proto, 'changes', (original) => function (this: unknown, ...args: never[]) {
       const scope = args[0] as { sessionId?: unknown } | undefined
       const host = self.ownerOf(scope?.sessionId)
@@ -520,6 +521,155 @@ export class Router {
       const host = self.ownerOf(agent?.id)
       if (host === undefined) return Reflect.apply(original, this, args)
       return host.connection.request('team.setEnabled', { sessionId: agent!.id as string, enabled }).then(() => undefined)
+    })
+  }
+
+  /**
+   * The controls of {@link SERVICE_CALLS} and {@link SERVICE_STREAMS} on one
+   * service, for host conversations, go to the host's own service.
+   */
+  routeService(name: string, service: object): void {
+    const self = this
+    const proto = Object.getPrototypeOf(service) as object
+    /** The host, conversation and arguments as they travel (no Agent, no signal), or undefined for a local one. */
+    const locate = (call: ServiceCall, args: readonly unknown[]): { host: RoutedHost; sessionId: string; rest: unknown[]; signal: AbortSignal | undefined } | undefined => {
+      const first = args[0] as Record<string, unknown> | string | undefined
+      const sessionId = typeof first === 'string' ? first : call.session === 'id' ? undefined : first?.[call.session === 'agent' ? 'id' : call.session]
+      const host = this.ownerOf(sessionId)
+      if (host === undefined) return undefined
+      const rest = args.slice(call.session === 'agent' ? 1 : 0)
+      const signal = rest.at(-1) instanceof AbortSignal ? rest.pop() as AbortSignal : undefined
+      while (rest.length > 0 && rest.at(-1) === undefined) rest.pop()
+      return { host, sessionId: sessionId as string, rest, signal }
+    }
+    for (const [key, call] of Object.entries(SERVICE_CALLS)) {
+      const [owner, method] = key.split('.') as [string, string]
+      if (owner !== name) continue
+      this.patch(proto, method, (original) => function (this: unknown, ...args: never[]) {
+        const found = locate(call, args)
+        if (found === undefined) return Reflect.apply(original, this, args)
+        const { host, sessionId, rest } = found
+        return (async () => {
+          const request = rest[0] as { content?: unknown } | undefined
+          if (key === 'subagents.prompt') rest[0] = { ...request, content: await self.portable(host, sessionId, request?.content) }
+          try {
+            return fromWire(await host.connection.request('service.call', { sessionId, call: key, args: toWire(rest) as unknown[] })) ?? undefined
+          } catch (error) {
+            throw await self.asAppError(error)
+          }
+        })()
+      })
+    }
+    for (const [key, call] of Object.entries(SERVICE_STREAMS)) {
+      const [owner, method] = key.split('.') as [string, string]
+      if (owner !== name) continue
+      this.patch(proto, method, (original) => function (this: unknown, ...args: never[]) {
+        const found = locate(call, args)
+        if (found === undefined) return Reflect.apply(original, this, args)
+        return self.stream(found.host, key, call, found.sessionId, toWire(found.rest) as unknown[], found.signal)
+      })
+    }
+  }
+
+  /**
+   * One host stream as the async iterable the service returns. A stream of
+   * whole states is opened again after a reconnect (or once the host has a
+   * dsh-remote that knows it); another ends with an error, for its reader to
+   * resume where it was.
+   */
+  private async *stream(host: RoutedHost, call: string, spec: ServiceCall, sessionId: string, args: unknown[], signal?: AbortSignal): AsyncGenerator<unknown> {
+    type Item = { frame: unknown } | { end: { message: string; code?: string } | undefined } | 'lost' | 'connected'
+    let queue: Item[] = []
+    let streamId = ''
+    let wake: (() => void) | undefined
+    const put = (item: Item): void => { queue.push(item); wake?.() }
+    const offs = [
+      host.connection.on('service.frame', (push) => { if (push.streamId === streamId) put({ frame: push.frame }) }),
+      host.connection.on('service.end', (push) => { if (push.streamId === streamId) put({ end: push.error }) }),
+      host.connection.onState((state) => { put(state === 'connected' ? 'connected' : 'lost') }),
+    ]
+    const onAbort = (): void => { wake?.() }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const next = async (): Promise<Item | undefined> => {
+      for (;;) {
+        if (signal?.aborted === true) return undefined
+        const item = queue.shift()
+        if (item !== undefined) return item
+        await new Promise<void>((resolve) => { wake = resolve })
+        wake = undefined
+      }
+    }
+    try {
+      for (;;) {
+        queue = []
+        streamId = randomUUID()
+        let open = false
+        try {
+          await host.connection.request('service.open', { sessionId, call, args, streamId })
+          open = true
+        } catch (error) {
+          const later = host.connection.state !== 'connected' || /unknown (method|service stream)/.test(String(error))
+          if (spec.state !== true || !later) throw await this.asAppError(error)
+        }
+        for (;;) {
+          const item = await next()
+          if (item === undefined) return
+          if (item === 'connected') {
+            if (open) continue
+            break
+          }
+          if (item === 'lost') {
+            if (spec.state !== true) throw new Error(`the connection to ${host.alias} was lost`)
+            open = false
+            continue
+          }
+          if ('end' in item) {
+            if (item.end === undefined) return
+            throw await this.asAppError(Object.assign(new Error(item.end.message), item.end.code === undefined ? {} : { code: item.end.code }))
+          }
+          yield fromWire(item.frame)
+        }
+      }
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
+      for (const off of offs) off()
+      if (host.connection.state === 'connected') void host.connection.request('service.close', { streamId }).catch(() => undefined)
+    }
+  }
+
+  /**
+   * Word, Excel and PowerPoint previews of a host conversation's files: the
+   * conversion stays here (it needs this app's document kit), but it reads
+   * the file through this machine's filesystem, where a host file is not.
+   * Its file access goes to the (routed) workspace files instead.
+   */
+  routeOffice(service: object): void {
+    const self = this
+    this.patch(Object.getPrototypeOf(service) as object, 'renderFile', (original) => function (this: unknown, ...args: never[]) {
+      const [scope, path] = args as unknown as [{ sessionId?: unknown } | undefined, string]
+      if (self.ownerOf(scope?.sessionId) === undefined) return Reflect.apply(original, this, args)
+      const target = this as { ctx: { get(name: string): unknown } }
+      type Files = Record<'stat' | 'readBytes', (...args: unknown[]) => Promise<{ version: string; bytes?: number; data?: Uint8Array }>>
+      const files = target.ctx.get('workspaceFiles') as Files | undefined
+      const fs = {
+        resolve: async (file: string) => file,
+        processPath: (file: string) => file,
+        stat: async (_file: string, signal: AbortSignal) => ({ type: 'file', version: (await files!.stat(scope, path, signal)).version }),
+        readBytes: async (_file: string, signal: AbortSignal, maxBytes?: number) => {
+          const { data } = await files!.readBytes(scope, path, {}, signal)
+          if (maxBytes !== undefined && data!.byteLength > maxBytes) throw Object.assign(new Error(`${path} is too large`), { code: 'FS_TOO_LARGE' })
+          return data
+        },
+      }
+      const ctx = { get: (name: string): unknown => name === 'fs' ? fs : target.ctx.get(name) }
+      const view = new Proxy(target, {
+        get: (object, key) => {
+          if (key === 'ctx') return ctx
+          const value = Reflect.get(object, key, object) as unknown
+          return typeof value === 'function' ? (value as Method).bind(object) : value
+        },
+      })
+      return Reflect.apply(original, view, args)
     })
   }
 

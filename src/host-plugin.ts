@@ -14,6 +14,7 @@ import { createServer, type Server, type Socket } from 'node:net'
 import { hostname, homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { CodedError, HostPanels, listeningPorts } from './host-panels.ts'
+import { HostServices } from './host-services.ts'
 import { applyModels } from './model-sync.ts'
 import { applyPlugins, storeTarball, type PluginPlan } from './plugin-sync.ts'
 import { applyMemory, type MemoryStoreCopy } from './dreaming-sync.ts'
@@ -181,6 +182,10 @@ export function apply(rawCtx: unknown, config: Config): void {
     if (!socket.destroyed) socket.write(encode({ event, data }))
   })
 
+  const services = new HostServices(ctx, (socket, event, data) => {
+    if (!socket.destroyed) socket.write(encode({ event, data }))
+  }, liveAgent)
+
   // Ports the user's processes listen on, for the app's same-port forwards (polled: Linux has no listen events).
   let ports: ListeningPort[] = []
   const samePorts = (a: ListeningPort[], b: ListeningPort[]): boolean => a.length === b.length && a.every((p, i) => p.port === b[i]!.port && p.address === b[i]!.address)
@@ -200,12 +205,14 @@ export function apply(rawCtx: unknown, config: Config): void {
       if (!stopped) timer = setTimeout(() => { void scan() }, 2_000)
     }
     void scan()
-    return () => { stopped = true; if (timer !== undefined) clearTimeout(timer); panels.dispose() }
+    return () => { stopped = true; if (timer !== undefined) clearTimeout(timer); panels.dispose(); services.dispose() }
   }, 'dsh-remote host panels')
 
   const handle = async (method: string, params: Record<string, unknown>, socket: Socket): Promise<unknown> => {
     const panel = await panels.handle(method, params, socket)
     if (panel !== undefined) return panel.result
+    const service = await services.handle(method, params, socket)
+    if (service !== undefined) return service.result
     switch (method) {
       case 'models.sync': {
         const home = process.env.DSH_HOME
@@ -335,8 +342,8 @@ export function apply(rawCtx: unknown, config: Config): void {
         socket.destroy()
       }
     })
-    socket.on('close', () => { clients.delete(socket); panels.drop(socket) })
-    socket.on('error', () => { clients.delete(socket); panels.drop(socket) })
+    socket.on('close', () => { clients.delete(socket); panels.drop(socket); services.drop(socket) })
+    socket.on('error', () => { clients.delete(socket); panels.drop(socket); services.drop(socket) })
   }
 
   ctx.effect(() => {

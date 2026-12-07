@@ -20,6 +20,7 @@ import { ModelSync } from './model-sync.ts'
 import { DEFAULT_EXCEPT, PluginSync } from './plugin-sync.ts'
 import { DreamingSync } from './dreaming-sync.ts'
 import { readFile } from 'node:fs/promises'
+import { SERVICE_CALLS, SERVICE_STREAMS } from './protocol.ts'
 import { Router, type ReceiptReader, type RoutedHost } from './router.ts'
 import { PortForwarder, TerminalHub } from './panels.ts'
 
@@ -185,6 +186,10 @@ export function apply(rawCtx: unknown, config: Config): void {
     when('sessionTitle', (service: object) => { router.routeTitles(service) })
     when('goals', (service: object) => { router.routeGoals(service) })
     when('agentTeams', (service: object) => { router.routeTeams(service) })
+    for (const name of new Set(Object.keys({ ...SERVICE_CALLS, ...SERVICE_STREAMS }).map((key) => key.split('.')[0]!))) {
+      when(name, (service: object) => { router.routeService(name, service) })
+    }
+    when('officeKit', (service: object) => { router.routeOffice(service) })
     when('commands', (service: object) => { router.routeCommands(service) })
     return () => {
       for (const timer of timers) clearTimeout(timer)

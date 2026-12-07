@@ -68,6 +68,11 @@ export interface Methods {
   'goal.call': { params: { sessionId: string; method: string; args: unknown[] }; result: unknown }
   /** Turn agent teamwork on or off for a conversation (`agentTeams.setEnabled` on the host). */
   'team.setEnabled': { params: { sessionId: string; enabled: boolean }; result: null }
+  /** One call of {@link SERVICE_CALLS} (`call` is its key) for a conversation, on the host's own service. */
+  'service.call': { params: { sessionId: string; call: string; args: unknown[] }; result: unknown }
+  /** Open one stream of {@link SERVICE_STREAMS}; its frames come as `service.frame` pushes under the app's `streamId`. */
+  'service.open': { params: { sessionId: string; call: string; args: unknown[]; streamId: string }; result: null }
+  'service.close': { params: { streamId: string }; result: null }
   /** Run one slash command (`/goal`, `/compact`, …) for a conversation on the host; its result as the app's command result. */
   /** The slash commands a conversation's agent offers on the host (the composer's command menu). */
   'command.list': { params: { sessionId: string }; result: unknown[] }
@@ -82,7 +87,7 @@ export interface Methods {
   'interaction.answer': { params: InteractionAnswer; result: { accepted: boolean } }
   /**
    * One call of the host's `workspaceFiles` for a host conversation (file
-   * tree, preview): `read`, `readBytes`, `stat` or `list`, with the
+   * tree, preview, search): `read`, `readBytes`, `stat`, `list` or `search`, with the
    * arguments after the scope. Bytes travel as base64.
    */
   'files.call': { params: { sessionId: string; method: FilesMethod; args: unknown[] }; result: unknown }
@@ -112,8 +117,53 @@ export interface Methods {
   'dreaming.sync': { params: { stores: MemoryStoreCopy[] }; result: { changed: string[]; removed: string[] } }
 }
 
-export const FILES_METHODS = ['read', 'readBytes', 'stat', 'list'] as const
+export const FILES_METHODS = ['read', 'readBytes', 'stat', 'list', 'search'] as const
 export type FilesMethod = typeof FILES_METHODS[number]
+
+/** How a service method names its conversation, and what it needs on the host. */
+export interface ServiceCall {
+  /** The first argument is the conversation's Agent, its id, or a request with the id in this field. */
+  session: 'agent' | 'id' | 'sessionId' | 'childSessionId'
+  /** The method's last argument is an AbortSignal. */
+  signal?: true
+  /** The method needs (or records through) the live conversation: load it first. */
+  live?: true
+  /** A stream whose every frame is the whole state, so it can be opened again after a reconnect. */
+  state?: true
+}
+
+/**
+ * The app's controls that act on a DSH service by conversation, as
+ * `service.method`. Run here they would act on the stand-in or on this
+ * machine's registries, and what they record would be declined: nothing
+ * happens, often without an error. Each goes to the host's service instead.
+ */
+export const SERVICE_CALLS: Readonly<Record<string, ServiceCall>> = {
+  // The mode picker of a new conversation.
+  'agentPresets.select': { session: 'agent' },
+  // Buttons of an action card.
+  'actionCards.act': { session: 'agent' },
+  // Stop a background job.
+  'jobController.kill': { session: 'sessionId' },
+  // Message or stop a subagent.
+  'subagents.prompt': { session: 'childSessionId', signal: true },
+  'subagents.interruptByUser': { session: 'id' },
+  // Thumbs and notes on a message (reading them works from the mirror), and session feedback.
+  'messageFeedback.put': { session: 'sessionId', live: true },
+  'messageFeedback.delete': { session: 'sessionId', live: true },
+  'sessionFeedback.record': { session: 'sessionId', live: true },
+  // The skills the composer offers: those of the host and of its project folder.
+  'sessionSkillCatalog.list': { session: 'sessionId', signal: true },
+}
+
+/** As {@link SERVICE_CALLS}, for methods that stream. */
+export const SERVICE_STREAMS: Readonly<Record<string, ServiceCall>> = {
+  // The background job list, and one job's output.
+  'jobController.list': { session: 'sessionId', signal: true, state: true },
+  'jobController.follow': { session: 'sessionId', signal: true },
+  // The full value of one tool result (inspector).
+  'sessionToolResults.watch': { session: 'sessionId', signal: true, state: true },
+}
 
 /** A port the host listens on for this user (forwarded to the same port here). */
 export interface ListeningPort {
@@ -156,6 +206,9 @@ export interface Pushes {
   /** A `workspaceFiles.changes` frame of one watch (absolute paths are the host's); `end` closes it. */
   'files.change': { watchId: string; frame: unknown }
   'files.end': { watchId: string; error?: { message: string; code?: string } }
+  /** One frame of a service stream; `end` closes it. */
+  'service.frame': { streamId: string; frame: unknown }
+  'service.end': { streamId: string; error?: { message: string; code?: string } }
   /** Terminal output (base64 bytes) and exit; sent only to the app that opened the terminal. */
   'term.output': { terminalId: string; data: string }
   'term.exit': { terminalId: string; exitCode: number | null; signal: string | null; error?: string }
