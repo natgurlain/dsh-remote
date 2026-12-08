@@ -148,9 +148,10 @@ export const SERVICE_CALLS: Readonly<Record<string, ServiceCall>> = {
   'actionCards.act': { session: 'agent' },
   // Stop a background job.
   'jobController.kill': { session: 'sessionId' },
-  // Message or stop a subagent.
+  // Message, stop or choose the model of a subagent.
   'subagents.prompt': { session: 'childSessionId', signal: true },
   'subagents.interruptByUser': { session: 'id' },
+  'subagents.selectModelByUser': { session: 'childSessionId', signal: true },
   // Thumbs and notes on a message (reading them works from the mirror), and session feedback.
   'messageFeedback.put': { session: 'sessionId', live: true },
   'messageFeedback.delete': { session: 'sessionId', live: true },

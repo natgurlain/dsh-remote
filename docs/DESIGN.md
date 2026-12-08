@@ -42,7 +42,7 @@ DSH desktop app (this machine)                          SSH host
 └───────────────────────────────────────────┘
 ```
 
-## Mechanisms (DSH 0.2.2-rc.5, verified in source unless marked)
+## Mechanisms (DSH 0.2.3-alpha.4, verified in source unless marked)
 
 - **Wire.** Unary RPC is `POST /api/<ns>/<method>` with `{type:'client-request',rpcId,method,payload}`;
   streams (session follow, projections, terminal, file changes, `$events`) share one WebSocket mux at

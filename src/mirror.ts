@@ -34,17 +34,23 @@ interface LocalSession { id: string; seq: number; append(type: string, data: unk
 
 interface WorkspaceLike { id?: unknown; readonly title?: string; readonly sessionIds?: readonly string[]; attachSession(sessionId: string): Promise<void>; setTitle?(title: string): Promise<void> }
 
+/** What a mirror is built from: the host's log under this machine's header. */
+export interface MirrorLog { id: string; header: Record<string, unknown>; events: readonly unknown[]; inheritedEventCount: number }
+
 export interface MirrorHost {
   sessions: {
     get(id: string): unknown
-    prepare(id: string, options: unknown): LocalSession
+    /** Build a live, not yet entered session over `data` (DSH's SessionData). */
+    prepare(data: unknown, options: { mode: 'restore' }): LocalSession
     enter(session: LocalSession): () => void
     announce(session: LocalSession): void
   }
+  /** In-memory session data holding a host's log: nothing is stored on this machine. */
+  sessionData(log: MirrorLog): unknown
   workspaceRegistry?: {
     create(path: string, title?: string): Promise<WorkspaceLike>
     /** Teach the registry a session's working directory (DSH does this for stored and live sessions at startup). */
-    indexHeader?(header: unknown): Promise<void>
+    indexHeaders?(headers: readonly unknown[]): Promise<void>
   } | undefined
   /** The app's agent registry: stand-in Agents are entered (not announced). */
   agents?: { enter(agent: never): () => void } | undefined
@@ -316,12 +322,12 @@ export class Mirror {
    */
   private async indexMembers(list: readonly RemoteSessionSummary[]): Promise<void> {
     const registry = this.host.workspaceRegistry
-    if (registry?.indexHeader === undefined) return
+    if (registry?.indexHeaders === undefined) return
     for (const summary of list) {
       if (summary.header.origin === 'subagent' || typeof summary.header.cwd !== 'string') continue
       try {
         const { placeholder } = await this.workspaceFor(summary.header.cwd)
-        await registry.indexHeader(mirrorHeader(summary.header, placeholder))
+        await registry.indexHeaders([mirrorHeader(summary.header, placeholder)])
       } catch (error) {
         this.host.log(`${this.alias}: indexing ${summary.id}: ${error instanceof Error ? error.message : String(error)}`)
       }
@@ -378,12 +384,12 @@ export class Mirror {
       return
     }
     try {
-      const session = this.prepareExact(summary.id, {
-        eventState: 'detached',
-        seed: log.events,
-        meta: mirrorHeader(summary.header, placeholder),
+      const session = this.prepareExact({
+        id: summary.id,
+        header: mirrorHeader(summary.header, placeholder),
+        events: log.events,
         inheritedEventCount: log.inheritedEventCount,
-      }, log.events.length)
+      })
       this.guard(session)
       const detach = this.host.sessions.enter(session)
       this.host.sessions.announce(session)
@@ -437,10 +443,12 @@ export class Mirror {
    *
    * @throws when the prepared log does not end where the host's does.
    */
-  private prepareExact(id: string, options: Record<string, unknown>, length: number): LocalSession {
-    const sessions = this.host.sessions
+  private prepareExact(log: MirrorLog): LocalSession {
+    const { id, events: { length } } = log
+    // One Session per data object, so each call makes its own.
+    const prepare = (): LocalSession => this.host.sessions.prepare(this.host.sessionData(log), { mode: 'restore' })
     // A prepared Session that is never entered leaves no trace in the store.
-    this.sessionProto ??= Object.getPrototypeOf(sessions.prepare(id, options)) as { append: (...args: unknown[]) => unknown }
+    this.sessionProto ??= Object.getPrototypeOf(prepare()) as { append: (...args: unknown[]) => unknown }
     const proto = this.sessionProto
     const append = proto.append
     proto.append = function (this: LocalSession, ...args: unknown[]): unknown {
@@ -451,7 +459,7 @@ export class Mirror {
     }
     let session: LocalSession
     try {
-      session = sessions.prepare(id, options)
+      session = prepare()
     } finally {
       proto.append = append
     }

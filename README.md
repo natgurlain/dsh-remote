@@ -9,7 +9,7 @@ Pick a folder on the server, start a session there, and use the app as usual. Th
 
 [![CI](https://github.com/natgurlain/dsh-remote/actions/workflows/ci.yml/badge.svg)](https://github.com/natgurlain/dsh-remote/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.5-success)
+![DSH](https://img.shields.io/badge/DSH-0.2.3--alpha.4-success)
 ![Hosts](https://img.shields.io/badge/hosts-Linux%20%7C%20macOS-informational)
 ![Status](https://img.shields.io/badge/status-0.3%20preview-orange)
 
@@ -21,14 +21,14 @@ Pick a folder on the server, start a session there, and use the app as usual. Th
 
 ```text
 $ dsh-remote setup gpu-box
-· DSH 0.2.2-rc.5 (the version you run here)
+· DSH 0.2.3-alpha.4 (the version you run here)
 · checking gpu-box
 · installing Node.js 24.22.3 on gpu-box
-· installing DSH 0.2.2-rc.5 on gpu-box
+· installing DSH 0.2.3-alpha.4 on gpu-box
 · installing the dsh-remote companion into DSH on gpu-box
 Copy NEARAI_API_KEY to gpu-box (~/.dsh-remote/home/.env, readable only by you)? [y/N] y
 · added gpu-box to the dsh-remote plugin in ~/.dsh/profiles/desktop/cordis.patch.yml
-· starting DSH 0.2.2-rc.5 on gpu-box
+· starting DSH 0.2.3-alpha.4 on gpu-box
 ```
 
 Restart the app, click **Add workspace**, choose **SSH: gpu-box**, pick a folder, and start typing.

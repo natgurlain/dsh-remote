@@ -14,9 +14,11 @@ import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
+import { checkSessionLog } from '@deepseek-ai/dsh-session'
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
 import { HostConnection } from './connection.ts'
 import { LINK_SERVICE, linkHost, PluginLink, type LinkConnection } from './link.ts'
-import { Mirror, type MirrorHost } from './mirror.ts'
+import { Mirror, type MirrorHost, type MirrorLog } from './mirror.ts'
 import { ModelSync } from './model-sync.ts'
 import { DEFAULT_EXCEPT, PluginSync } from './plugin-sync.ts'
 import { DreamingSync } from './dreaming-sync.ts'
@@ -66,6 +68,15 @@ export const Config: z<Config> = z.object({
   root: z.string(),
 }) as z<Config>
 
+/**
+ * DSH's in-memory session data over a host's log. It has no storage behind it,
+ * so a mirror is never written on this machine. Each call gets its own list of
+ * events: the data object takes it over and adds to it.
+ */
+export function mirrorData(log: MirrorLog): ArraySessionData {
+  return new ArraySessionData(checkSessionLog(log.id as never, log.header as never, [...log.events] as never, log.inheritedEventCount as never, 'detached'))
+}
+
 interface Ctx {
   sessions: MirrorHost['sessions']
   get(name: string): unknown
@@ -82,7 +93,8 @@ export function apply(rawCtx: unknown, config: Config): void {
   const routed: RoutedHost[] = []
   // Calls between plugins here and on the hosts (link.ts), as a service for plugins here.
   const link = new PluginLink('app')
-  ctx.provide(LINK_SERVICE, link)
+  // Not without hosts: while setup installs this package on a host, this half loads there too, and the service is the host half's.
+  if (config.hosts.length > 0) ctx.provide(LINK_SERVICE, link)
   // The app's own commands, routed to a host when they are about its conversations or folders.
   // Uploads the app staged for a host conversation's prompt, read back from its attachment store.
   const readReceipt: ReceiptReader = async (sessionId, receiptId) => {
@@ -124,6 +136,7 @@ export function apply(rawCtx: unknown, config: Config): void {
       })
       const mirror = new Mirror(host.alias, root, connection, {
         sessions: ctx.sessions,
+        sessionData: mirrorData,
         workspaceRegistry: ctx.get('workspaceRegistry') as MirrorHost['workspaceRegistry'],
         agents: ctx.get('agents') as MirrorHost['agents'],
         emit: (name, payload) => { ctx.emit(name, payload) },

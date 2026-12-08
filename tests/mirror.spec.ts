@@ -6,7 +6,7 @@ import { withHost, withoutHost } from '../src/cli/app.ts'
 import { companionSocket, hostLayout, hostPatch } from '../src/cli/host.ts'
 import { isConversation, logFor } from '../src/host-plugin.ts'
 import { LogCache } from '../src/log-cache.ts'
-import { Mirror, mirrorHeader, placeholderFor, type MirrorHost } from '../src/mirror.ts'
+import { Mirror, mirrorHeader, placeholderFor, type MirrorHost, type MirrorLog } from '../src/mirror.ts'
 import { encode, LineDecoder, type Frame, type RemoteSessionSummary } from '../src/protocol.ts'
 
 type Listener = (data: never) => void
@@ -58,13 +58,14 @@ function fakeStore() {
     created: [],
     sessions: {
       get: (id) => sessions.get(id),
-      prepare: (id, options) => {
-        const o = options as { seed: Array<{ type: string; data: unknown }>; meta: unknown }
-        return new FakeSession(id, o.meta, o.seed) as never
+      prepare: (data) => {
+        const log = data as MirrorLog
+        return new FakeSession(log.id, log.header, log.events as Array<{ type: string; data: unknown }>) as never
       },
       enter: (session) => { sessions.set(session.id, session as never); return () => { sessions.delete(session.id) } },
       announce: (session) => { host.created.push(session.id) },
     },
+    sessionData: (log) => log,
     workspaceRegistry: { create: vi.fn(async () => workspace) },
     log: () => undefined,
   }
@@ -694,11 +695,11 @@ describe('workspace grouping after a restart', () => {
     const { host } = fakeStore()
     // Dragged into a, c, b before the restart.
     const workspace = registryAfterRestart(['a', 'c', 'b'])
-    const indexHeader = vi.fn(async (header: { id: string }) => { workspace.index(header.id) })
-    host.workspaceRegistry = { create: vi.fn(async () => workspace), indexHeader }
+    const indexHeaders = vi.fn(async (headers: readonly unknown[]) => { for (const header of headers as Array<{ id: string }>) workspace.index(header.id) })
+    host.workspaceRegistry = { create: vi.fn(async () => workspace), indexHeaders }
     await new Mirror('box', mkdtempSync(join(tmpdir(), 'm-')), connection as never, host).sync()
     expect(workspace.sessionIds).toEqual(['a', 'c', 'b'])
-    expect(indexHeader).toHaveBeenCalledTimes(3)
+    expect(indexHeaders).toHaveBeenCalledTimes(3)
   })
 
   it('has the app show a workspace again when its host conversations were already members', async () => {

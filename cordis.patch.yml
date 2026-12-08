@@ -8,10 +8,6 @@
 
 # Choose folders with the in-app folder browser: it lists your SSH hosts
 # ("SSH: <host>") next to this machine's folders, which the OS dialog cannot.
-- id: directory-picker
-  disabled: true
 - insert:
-    - id: directory-picker-browse
-      name: '@deepseek-ai/dsh-host-directory-picker-browse'
-    - id: directory-picker-browse-surface
-      name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'
+    - id: dsh-remote-picker
+      name: '@natgurlain/dsh-remote/picker'
