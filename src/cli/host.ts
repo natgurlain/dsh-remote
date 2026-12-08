@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto'
 import { remote, remoteOk, run, shq, SSH_OPTIONS, upload } from './exec.ts'
 import { fetchNode } from './node-dist.ts'
 import { composeHostPatch } from '../model-sync.ts'
+import { SERVICE } from '../quit.ts'
 import type { Preflight } from './preflight.ts'
 
 export interface HostLayout {
@@ -192,8 +193,7 @@ tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null || ps -o args= -p "$p"
   return { running: true, service: text.includes('service=yes'), pid: Number.isFinite(pid) ? pid : undefined, port: Number.isFinite(port) ? port : undefined, version }
 }
 
-/** The systemd user unit that keeps DSH running on the host. */
-export const SERVICE = 'dsh-remote.service'
+export { SERVICE }
 
 /** A systemd unit argument: double-quoted, with `\`, `"`, `%` and `$` escaped. */
 function unitQuote(value: string): string {
@@ -239,9 +239,10 @@ async function hasUserSystemd(alias: string): Promise<boolean> {
  * Start `dsh web` on the host (loopback only), in the workspace, and wait
  * until it serves: as a systemd user service with linger where the host has
  * one (it then survives logout and reboot), with nohup otherwise.
+ * `boot`: whether the service starts at boot (not when it runs only with the app).
  * @returns how it runs.
  */
-export async function startServer(alias: string, layout: HostLayout, version: string, port: number, workspace: string): Promise<'systemd' | 'nohup'> {
+export async function startServer(alias: string, layout: HostLayout, version: string, port: number, workspace: string, boot = true): Promise<'systemd' | 'nohup'> {
   const { bin } = layout.dsh(version)
   const systemd = await hasUserSystemd(alias)
   let launch: string
@@ -253,7 +254,7 @@ d="\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; mkdir -p "$d"
 printf %s ${shq(unit)} | base64 -d > "$d/${SERVICE}"
 loginctl enable-linger "$USER" >/dev/null 2>&1 || echo "! linger is off: DSH stops when you log out of ${alias} (ask an admin for loginctl enable-linger)" >&2
 systemctl --user daemon-reload
-systemctl --user enable ${SERVICE} >/dev/null 2>&1
+systemctl --user ${boot ? 'enable' : 'disable'} ${SERVICE} >/dev/null 2>&1
 systemctl --user restart ${SERVICE}
 systemctl --user show -p MainPID --value ${SERVICE} > ${shq(layout.pid)}`
   } else {
@@ -275,6 +276,14 @@ done
 echo "DSH did not start within 90 s" >&2; tail -20 ${shq(layout.log)} >&2; exit 1
 `, 'starting DSH on the host')
   return systemd ? 'systemd' : 'nohup'
+}
+
+/** Whether the host's service starts at boot. Fails where DSH does not run as a service. */
+export async function setBootStart(alias: string, boot: boolean): Promise<void> {
+  if (!(await hasUserSystemd(alias)) || (await remote(alias, `systemctl --user cat ${SERVICE} >/dev/null 2>&1`)).code !== 0) {
+    throw new Error(`DSH on ${alias} does not run as a systemd user service, so the app cannot start and stop it`)
+  }
+  await remoteOk(alias, `systemctl --user ${boot ? 'enable' : 'disable'} ${SERVICE} >/dev/null 2>&1`, 'changing when DSH starts')
 }
 
 /** Stop the host server: the service when it runs as one (so it does not come back), else its process. */

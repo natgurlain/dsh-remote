@@ -25,6 +25,7 @@ import { DreamingSync } from './dreaming-sync.ts'
 import { readFile } from 'node:fs/promises'
 import { writeTunnelConfig } from './cli/tunnel.ts'
 import { SERVICE_CALLS, SERVICE_STREAMS } from './protocol.ts'
+import { cancelQuit, quitWithApp, START_COMMAND } from './quit.ts'
 import { Router, type ReceiptReader, type RoutedHost } from './router.ts'
 import { PortForwarder, TerminalHub } from './panels.ts'
 
@@ -47,6 +48,8 @@ export interface HostConfig {
   pluginsExcept?: string[]
   /** Whether agents on the host may use the browser on this machine (through dsh-browser-agent); default false. */
   shareBrowser?: boolean
+  /** Whether DSH on the host runs only while the app does (quit.ts); default false. */
+  quitWithApp?: boolean
 }
 
 export interface Config {
@@ -64,6 +67,7 @@ export const Config: z<Config> = z.object({
     // Schemastery fills an unset array with [], so the default lives here, not at the use.
     pluginsExcept: z.array(z.string()).default([...DEFAULT_EXCEPT]),
     shareBrowser: z.boolean(),
+    quitWithApp: z.boolean(),
   })).default([]),
   root: z.string(),
 }) as z<Config>
@@ -131,6 +135,7 @@ export function apply(rawCtx: unknown, config: Config): void {
         refreshConfig: async () => {
           if ((await writeTunnelConfig(host.alias, stateDir)).changed) file('info', `${host.alias}: your SSH settings for it changed; using them`)
         },
+        ...(host.quitWithApp === true ? { startCommand: START_COMMAND } : {}),
         log: (message) => { logger.info(message); file('info', message) },
         warn: (message) => { logger.warn(message); file('warn', message) },
       })
@@ -181,6 +186,9 @@ export function apply(rawCtx: unknown, config: Config): void {
         const stop = plugins.start()
         stopPlugins = () => { offSynced(); stop() }
       }
+      // Before connecting: a previous app's watcher must not stop what this one starts.
+      if (host.quitWithApp === true) quitWithApp({ alias: host.alias, stateDir, sshConfig: join(stateDir, 'ssh_config') })
+      else cancelQuit(stateDir)
       connection.start()
       return () => {
         stopLink()

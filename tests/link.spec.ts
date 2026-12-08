@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { withHost, withSharedBrowser } from '../src/cli/app.ts'
+import { withHost, withHostSwitch } from '../src/cli/app.ts'
 import { HostLink, linkHost, PluginLink, type LinkConnection, type LinkMessage } from '../src/link.ts'
 
 /** An app and a host joined by a connection that carries JSON, as the real one does. */
@@ -99,11 +99,11 @@ describe('calls between plugins of the app and of a host', () => {
 describe('share-browser', () => {
   it('turns the host\'s use of this browser on and off, and setup keeps it', () => {
     const text = withHost('# mine\n- id: other\n  name: x\n', { alias: 'box', socket: '/s' })
-    const shared = withSharedBrowser(text, 'box', true)
+    const shared = withHostSwitch(text, 'box', 'shareBrowser', true)
     expect(shared).toContain('shareBrowser: true')
     expect(shared).toContain('# mine')
     expect(withHost(shared, { alias: 'box', socket: '/new' })).toContain('shareBrowser: true')
-    expect(withSharedBrowser(shared, 'box', false)).not.toContain('shareBrowser')
-    expect(() => withSharedBrowser(text, 'nope', true)).toThrow('not set up')
+    expect(withHostSwitch(shared, 'box', 'shareBrowser', false)).not.toContain('shareBrowser')
+    expect(() => withHostSwitch(text, 'nope', 'shareBrowser', true)).toThrow('not set up')
   })
 })

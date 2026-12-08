@@ -94,6 +94,11 @@ DSH desktop app (this machine)                          SSH host
   on either side are never called. A lost connection ends every call at once, on both sides.
   dsh-browser-agent uses the channel `browser` for agents here that need the user's browser; the
   app refuses it unless the host's entry has `shareBrowser: true`.
+- **Quitting with the app (`src/quit.ts`, `quitWithApp`, off by default).** The app runs
+  `systemctl --user start` once per SSH connection, and the service does not start at boot. A detached
+  `sh` here reads a pipe the app's process holds; when the process is gone, however it ended, it waits
+  8 s and runs `systemctl --user stop` on the host. An app that starts in that time ends the waiting
+  process first. Plugin reloads keep it, and sleep or a lost connection never closes the pipe.
 - **Approvals and questions.** Received as an answering client, re-emitted as waterfalls scoped to the
   stand-in Agent, answered locally, returned to the remote.
 - **Panels.** Terminal: per session through the stand-in Agent's ctx (subprocess provider backed by the

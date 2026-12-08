@@ -27,6 +27,8 @@ export interface ConnectionOptions {
   sshConfig: string
   /** Bring `sshConfig` up to date with the user's own SSH settings, before each new SSH connection. */
   refreshConfig?: () => Promise<void>
+  /** A command the host runs once per SSH connection, before its socket is used (starts DSH there). */
+  startCommand?: string
   log: (message: string) => void
   /** Problems (failed connects); default: log. */
   warn?: (message: string) => void
@@ -66,6 +68,8 @@ export class HostConnection {
   private stopped = false
   /** The current connection attempt; a drop ends it, so an older one still running stops instead of retrying too. */
   private epoch = 0
+  /** The SSH master `startCommand` last ran on. A host whose DSH stops under a live connection (an upgrade) is not started again. */
+  private startedOn = 0
   /** Counts SSH masters started; port forwards live and die with one. */
   generation = 0
 
@@ -156,6 +160,8 @@ export class HostConnection {
       await mkdir(this.options.stateDir, { recursive: true, mode: 0o700 })
       await this.startMaster()
       current()
+      await this.startHost()
+      current()
       await this.openSocket()
       this.hello = await this.request('hello', { protocol: PROTOCOL_VERSION })
       await this.onConnected?.()
@@ -221,6 +227,22 @@ export class HostConnection {
     }
     child.kill()
     throw new Error('ssh did not set up the connection within 20 s')
+  }
+
+  /** Run `startCommand` on a new SSH master. A failure is reported, not fatal: DSH may run there anyway. */
+  private async startHost(): Promise<void> {
+    const command = this.options.startCommand
+    if (command === undefined || this.startedOn === this.generation) return
+    const generation = this.generation
+    const failure = await new Promise<string | undefined>((resolve) => {
+      const child = spawn('ssh', ['-F', this.options.sshConfig, '-S', this.controlSocket, '-o', 'BatchMode=yes', this.options.alias, command], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 30_000 })
+      let stderr = ''
+      child.stderr?.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-2_000) })
+      child.once('error', (error) => { resolve(error.message) })
+      child.once('close', (code) => { resolve(code === 0 ? undefined : stderr.trim() || `exit ${String(code)}`) })
+    })
+    if (failure === undefined) this.startedOn = generation
+    else (this.options.warn ?? this.options.log)(`${this.options.alias}: could not start DSH there: ${failure}`)
   }
 
   /**

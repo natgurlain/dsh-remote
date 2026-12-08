@@ -49,22 +49,33 @@ export function withHost(text: string, host: AppHost): string {
   return doc.toString({ lineWidth: 0 })
 }
 
-/** Patch text with the host allowed to use this machine's browser, or not. */
-export function withSharedBrowser(text: string, alias: string, shared: boolean): string {
+/** A host's on/off settings in the app's config; off is the default and is not written. */
+export type HostSwitch = 'shareBrowser' | 'quitWithApp'
+
+/** Patch text with one of the host's settings turned on or off. */
+export function withHostSwitch(text: string, alias: string, name: HostSwitch, on: boolean): string {
   const doc = parseDocument(text, YAML_OPTIONS) as unknown as Document
   const list = doc.contents as unknown
   const row = isSeq(list) ? (list.items as unknown[]).find((item) => isMap(item) && item.get('id') === PLUGIN_ROW_ID) as YAMLMap | undefined : undefined
   const hosts = row?.getIn(['config', 'hosts']) as YAMLSeq | undefined
   const entry = hosts?.items.find((item) => isMap(item) && item.get('alias') === alias) as YAMLMap | undefined
   if (entry === undefined) throw new Error(`${alias} is not set up; run \`dsh-remote setup ${alias}\``)
-  if (shared) entry.set('shareBrowser', true)
-  else entry.delete('shareBrowser')
+  if (on) entry.set(name, true)
+  else entry.delete(name)
   return doc.toString({ lineWidth: 0 })
 }
 
-export async function shareBrowserInProfile(home: string, profile: string, alias: string, shared: boolean): Promise<void> {
+export async function switchInProfile(home: string, profile: string, alias: string, name: HostSwitch, on: boolean): Promise<void> {
   const path = join(home, 'profiles', profile, 'cordis.patch.yml')
-  await writeFile(path, withSharedBrowser(existsSync(path) ? await readFile(path, 'utf8') : '', alias, shared))
+  await writeFile(path, withHostSwitch(existsSync(path) ? await readFile(path, 'utf8') : '', alias, name, on))
+}
+
+/** Whether the host's DSH runs only with the app, as the profile says. */
+export async function quitsWithApp(home: string, profile: string, alias: string): Promise<boolean> {
+  const path = join(home, 'profiles', profile, 'cordis.patch.yml')
+  if (!existsSync(path)) return false
+  const rows = (parseDocument(await readFile(path, 'utf8'), YAML_OPTIONS) as unknown as Document).toJS() as Array<{ id?: string; config?: { hosts?: Array<{ alias: string; quitWithApp?: boolean }> } }> | null
+  return rows?.find((row) => row.id === PLUGIN_ROW_ID)?.config?.hosts?.find((host) => host.alias === alias)?.quitWithApp === true
 }
 
 /** Patch text without `alias` in the dsh-remote row. */

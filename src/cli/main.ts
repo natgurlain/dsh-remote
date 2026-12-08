@@ -11,6 +11,7 @@
  *   dsh-remote stop <alias>    close the window's tunnel (--server also stops DSH there)
  *   dsh-remote doctor <alias>  check everything
  *   dsh-remote share-browser <alias>  let agents there use the browser here (--off: no longer)
+ *   dsh-remote quit-with-app <alias>  run DSH there only while the app runs (--off: always)
  *   dsh-remote upgrade <alias> follow a new DSH version
  *   dsh-remote remove <alias>  stop everything and forget the host
  *
@@ -27,9 +28,9 @@ import { dshHome, dshVersion, referenceDsh } from './dsh.ts'
 import { remote, shq } from './exec.ts'
 import {
   companionSocket, hostDshVersion, runningConversations, hostKeyNames, hostLayout, hostPatch, installCompanion, installDsh, installNode, installPnpm, serverState, serverUrl,
-  SERVICE, startServer, stopServer, writeKeys, writeProfile, type HostLayout,
+  SERVICE, setBootStart, startServer, stopServer, writeKeys, writeProfile, type HostLayout,
 } from './host.ts'
-import { addHostToProfile, packSelf, removeHostFromProfile, shareBrowserInProfile } from './app.ts'
+import { addHostToProfile, packSelf, quitsWithApp, removeHostFromProfile, switchInProfile } from './app.ts'
 import { readKeys, readModelSetup } from './models.ts'
 import { assess, preflight } from './preflight.ts'
 import { startTunnel, stopTunnel, tunnelPaths, tunnelUp, writeTunnelConfig } from './tunnel.ts'
@@ -178,8 +179,9 @@ async function setup(alias: string, options: SetupOptions): Promise<State> {
   const server = await serverState(alias, layout)
   if (server.running) await stopServer(alias, layout)
   step(`starting DSH ${version} on ${alias}`)
-  const how = await startServer(alias, layout, version, state.port, state.workspace)
-  step(how === 'systemd' ? `DSH runs on ${alias} as the systemd user service ${SERVICE}: it restarts if it fails and starts at boot` : `DSH runs on ${alias} with nohup (no systemd user manager there): it survives logout, not a reboot`)
+  const withApp = await quitsWithApp(dshHome(), options.appProfile ?? 'desktop', alias)
+  const how = await startServer(alias, layout, version, state.port, state.workspace, !withApp)
+  step(how === 'systemd' ? `DSH runs on ${alias} as the systemd user service ${SERVICE}: it restarts if it fails and ${withApp ? 'stops when the app quits' : 'starts at boot'}` : `DSH runs on ${alias} with nohup (no systemd user manager there): it survives logout, not a reboot`)
   return state
 }
 
@@ -195,7 +197,7 @@ async function open(alias: string, browser?: string): Promise<void> {
   }
   if (!server.running || server.port !== state.port || server.version !== state.version) {
     step(`starting DSH ${state.version} on ${alias} in ${state.workspace}`)
-    await startServer(alias, layout, state.version, state.port, state.workspace)
+    await startServer(alias, layout, state.version, state.port, state.workspace, !(await quitsWithApp(dshHome(), 'desktop', alias)))
   } else {
     step(`DSH is already running on ${alias}; reconnecting`)
   }
@@ -262,9 +264,10 @@ async function doctor(alias: string): Promise<boolean> {
   const server = await serverState(alias, layout)
   report(server.running, server.running ? `DSH runs on ${alias} (${server.version ?? '?'}, port ${String(server.port ?? '?')})` : `DSH is not running on ${alias}: run \`dsh-remote upgrade ${alias}\``)
   if (server.running) {
+    const withApp = await quitsWithApp(dshHome(), 'desktop', alias)
     if (server.service === true) {
       const linger = (await remote(alias, 'loginctl show-user "$USER" -p Linger --value 2>/dev/null')).stdout.trim() === 'yes'
-      report(linger, linger ? `it runs as ${SERVICE} with linger: it starts at boot` : `it runs as ${SERVICE} without linger: it stops when you log out of ${alias} (loginctl enable-linger)`)
+      report(linger, linger ? `it runs as ${SERVICE} with linger: it ${withApp ? 'starts and stops with the app' : 'starts at boot'}` : `it runs as ${SERVICE} without linger: it stops when you log out of ${alias} (loginctl enable-linger)`)
     } else {
       out(`· it runs with nohup: it survives logout, not a reboot (\`dsh-remote upgrade ${alias}\` moves it to a systemd user service where the host has one)`)
     }
@@ -298,6 +301,7 @@ const USAGE = [
   '       dsh-remote stop <alias> [--server]',
   '       dsh-remote doctor <alias>',
   '       dsh-remote share-browser <alias> [--off]',
+  '       dsh-remote quit-with-app <alias> [--off]',
   '       dsh-remote upgrade <alias> [--force]',
   '       dsh-remote remove <alias> --yes',
 ]
@@ -353,10 +357,22 @@ export async function main(argv: readonly string[]): Promise<number> {
       return await doctor(validAlias(aliasArg)) ? 0 : 1
     case 'share-browser': {
       const alias = validAlias(aliasArg)
-      await shareBrowserInProfile(dshHome(), 'desktop', alias, values.off !== true)
+      await switchInProfile(dshHome(), 'desktop', alias, 'shareBrowser', values.off !== true)
       out(values.off === true
         ? `Agents on ${alias} can no longer use the browser here.`
         : `Agents on ${alias} can use the browser here, with your logins, through dsh-browser-agent. It asks before it acts as that conversation's permission setting says. To stop: dsh-remote share-browser ${alias} --off`)
+      return 0
+    }
+    case 'quit-with-app': {
+      const alias = validAlias(aliasArg)
+      const on = values.off !== true
+      // The host first: where the app cannot start and stop DSH, the setting stays off.
+      if (on) await setBootStart(alias, false)
+      await switchInProfile(dshHome(), 'desktop', alias, 'quitWithApp', on)
+      if (!on) await setBootStart(alias, true)
+      out(on
+        ? `DSH on ${alias} now starts when the app connects and stops when the app quits, which ends conversations still working there. It goes on while this machine sleeps or is offline. To undo: dsh-remote quit-with-app ${alias} --off`
+        : `DSH on ${alias} keeps running when the app quits, and starts at boot.`)
       return 0
     }
     case 'upgrade': {

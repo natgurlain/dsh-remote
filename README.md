@@ -99,6 +99,7 @@ The full map, with the DSH mechanism behind each row, is in [docs/DESIGN.md](doc
 | `dsh-remote open <alias>` | Open the host's own DSH web UI in a browser window (over an SSH tunnel) |
 | `dsh-remote doctor <alias>` | Check SSH, versions, the companion and the keys, one line each |
 | `dsh-remote share-browser <alias>` | Let agents on the host use your browser here; `--off` ends it |
+| `dsh-remote quit-with-app <alias>` | Run DSH on the host only while the app runs: quitting the app stops it, with any conversation still working there. Sleep and lost connections don't. `--off` ends it |
 | `dsh-remote upgrade <alias>` | Follow a new DSH version, or reinstall the companion (it follows this plugin on its own) |
 | `dsh-remote stop <alias> --server` | Stop DSH on the host |
 | `dsh-remote remove <alias> --yes` | Stop everything and forget the host (its sessions stay on the host) |
@@ -129,7 +130,7 @@ The full map, with the DSH mechanism behind each row, is in [docs/DESIGN.md](doc
 - **Plugins need a matching DSH.** A plugin whose `engines.dsh` the host's DSH doesn't satisfy is installed but not loaded there, as on this machine. A built-in plugin the host's DSH lacks is reported in the plugin log. A change to a plugin you work on from a folder reaches the host within 10 minutes, or at once when the profile changes.
 - **`/dream` in a host conversation** acts on the host's copy of the memory, which the next sync from this machine replaces. Dream from a conversation here.
 - **Sign-in models** (such as the DeepSeek account's) can't be used by a host conversation: the host has no such sign-in. Models from your model settings work.
-- **DSH on the host runs as a systemd user service** (`dsh-remote.service`, with linger): it restarts if it fails and starts at boot, without a login. Hosts without a systemd user manager fall back to `nohup`, which survives logout but not a reboot; `dsh-remote upgrade <alias>` starts it again there. The service carries the PATH an SSH session on the host has.
+- **DSH on the host runs as a systemd user service** (`dsh-remote.service`, with linger): it restarts if it fails and starts at boot, without a login, and goes on when the app quits. `dsh-remote quit-with-app <alias>` makes it start and stop with the app instead (if the host can't be reached when the app quits, it stays on). Hosts without a systemd user manager fall back to `nohup`, which survives logout but not a reboot; `dsh-remote upgrade <alias>` starts it again there. The service carries the PATH an SSH session on the host has.
 - **`setup` and `upgrade` wait for running conversations.** Restarting DSH on the host would end them, so both refuse while one runs; `--force` restarts anyway.
 
 ## Development
