@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, statSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -104,6 +104,19 @@ describe('host logs kept here', () => {
     expect(second.request.mock.calls.filter((c) => c[0] === 'session.read').map((c) => c[1])).toEqual([{ sessionId: 's1', afterSeq: 1, knownTime: 1 }])
     expect(store.sessions.get('s1')!.log.map((e) => e.type)).toEqual(['session/start', 'user/message', 'assistant/message'])
     await vi.waitFor(async () => { expect((await new LogCache(join(root, 'box', 'logs')).read('s1'))?.events).toHaveLength(3) })
+
+    // Nothing new: the copy is left alone, so readers of these files do not take it for changed.
+    const file = join(root, 'box', 'logs', 's1.json.gz')
+    utimesSync(file, 1000, 1000)
+    const idle = fakeConnection(remote, true)
+    const idleStore = fakeStore()
+    const write = vi.spyOn(LogCache.prototype, 'write')
+    new Mirror('box', root, idle as never, idleStore.host)
+    await idle.onConnected?.()
+    await vi.waitFor(() => { expect(idleStore.sessions.get('s1')?.log).toHaveLength(3) })
+    expect(write).not.toHaveBeenCalled()
+    expect(statSync(file).mtimeMs).toBe(1_000_000)
+    write.mockRestore()
 
     // The host's log changed under the copy (another event 2): the whole log, not a merge.
     remote.get('s1')!.events[2] = event(2, 'assistant/message', { time: 7, data: { n: 'new' } })

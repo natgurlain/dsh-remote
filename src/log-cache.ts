@@ -12,7 +12,7 @@
 import { existsSync, mkdirSync, readdirSync } from 'node:fs'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
+import { isDeepStrictEqual, promisify } from 'node:util'
 import { gunzip, gzip } from 'node:zlib'
 import type { SessionLog } from './protocol.ts'
 
@@ -85,11 +85,16 @@ export async function readWithCache(
   read: (params: { sessionId: string; afterSeq?: number; knownTime?: number }) => Promise<SessionLog>,
   cache: LogCache,
   sessionId: string,
-): Promise<{ log: SessionLog; fromCache: number }> {
+): Promise<{ log: SessionLog; fromCache: number; isCurrent: (header: Record<string, unknown>) => boolean }> {
   const cached = await cache.read(sessionId)
   const last = cached?.events.at(-1)
-  if (cached === undefined || last === undefined || typeof last.seq !== 'number') return { log: await read({ sessionId }), fromCache: 0 }
+  if (cached === undefined || last === undefined || typeof last.seq !== 'number') return { log: await read({ sessionId }), fromCache: 0, isCurrent: () => false }
   const delta = await read({ sessionId, afterSeq: last.seq, ...(typeof last.time === 'number' ? { knownTime: last.time } : {}) })
-  if (delta.from !== last.seq) return { log: delta, fromCache: 0 }
-  return { log: { ...delta, events: [...cached.events, ...delta.events] }, fromCache: cached.events.length }
+  if (delta.from !== last.seq) return { log: delta, fromCache: 0, isCurrent: () => false }
+  return {
+    log: { ...delta, events: [...cached.events, ...delta.events] },
+    fromCache: cached.events.length,
+    // Nothing to write then: a rewritten copy looks changed to whoever reads these files.
+    isCurrent: (header) => delta.events.length === 0 && delta.inheritedEventCount === cached.inheritedEventCount && isDeepStrictEqual(JSON.parse(JSON.stringify(header)), cached.header),
+  }
 }

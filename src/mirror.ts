@@ -376,9 +376,12 @@ export class Mirror {
     const remoteCwd = typeof summary.header.cwd === 'string' ? summary.header.cwd : '/'
     const { placeholder, workspace } = await this.workspaceFor(remoteCwd)
     let log: SessionLog
+    let copied = false
     try {
       // Only what is new since this machine's copy; a restart no longer reads every log in full.
-      log = (await readWithCache((params) => this.connection.request('session.read', params), this.cache, summary.id)).log
+      const read = await readWithCache((params) => this.connection.request('session.read', params), this.cache, summary.id)
+      log = read.log
+      copied = read.isCurrent(summary.header)
     } catch (error) {
       this.host.log(`${this.alias}: reading ${summary.id}: ${error instanceof Error ? error.message : String(error)}`)
       return
@@ -397,7 +400,7 @@ export class Mirror {
       const started = log.events.some((e) => e.type === 'turn/start')
       this.mirrors.set(summary.id, { session, header: summary.header, detach, remoteCwd, started, ...(agent === undefined ? {} : { agent }) })
       for (const event of log.events) this.host.onEvent?.(summary.id, event as unknown as EventLike)
-      void this.cache.write(summary.id, { ...log, header: summary.header })
+      if (!copied) void this.cache.write(summary.id, { ...log, header: summary.header })
     } catch (error) {
       this.host.log(`${this.alias}: cannot mirror ${summary.id}: ${error instanceof Error ? error.message : String(error)}`)
       return
