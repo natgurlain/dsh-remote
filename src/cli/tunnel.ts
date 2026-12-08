@@ -10,7 +10,7 @@
  * @module @natgurlain/dsh-remote/cli/tunnel
  */
 
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { run } from './exec.ts'
@@ -40,13 +40,20 @@ export function tunnelPaths(stateDir: string): Tunnel {
   return { config: join(stateDir, 'ssh_config'), socket: join(stateDir, 'tunnel.sock') }
 }
 
-export async function writeTunnelConfig(alias: string, stateDir: string): Promise<Tunnel> {
+/**
+ * Write the alias's config from the user's SSH settings as they are now (the
+ * host may have another address since: at home, over a VPN). `changed` when
+ * it differs from the one there was.
+ */
+export async function writeTunnelConfig(alias: string, stateDir: string): Promise<Tunnel & { changed: boolean }> {
   const paths = tunnelPaths(stateDir)
   const effective = await run('ssh', ['-G', alias])
   if (effective.code !== 0) throw new Error(`ssh -G ${alias} failed: ${effective.stderr.trim()}`)
   await mkdir(stateDir, { recursive: true, mode: 0o700 })
-  await writeFile(paths.config, tunnelConfig(alias, effective.stdout), { mode: 0o600 })
-  return paths
+  const config = tunnelConfig(alias, effective.stdout)
+  const changed = await readFile(paths.config, 'utf8').catch(() => undefined) !== config
+  if (changed) await writeFile(paths.config, config, { mode: 0o600 })
+  return { ...paths, changed }
 }
 
 export async function tunnelUp(alias: string, tunnel: Tunnel): Promise<boolean> {

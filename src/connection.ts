@@ -25,6 +25,8 @@ export interface ConnectionOptions {
   stateDir: string
   /** ssh config for this host without its port forwards (written by setup). */
   sshConfig: string
+  /** Bring `sshConfig` up to date with the user's own SSH settings, before each new SSH connection. */
+  refreshConfig?: () => Promise<void>
   log: (message: string) => void
   /** Problems (failed connects); default: log. */
   warn?: (message: string) => void
@@ -47,6 +49,9 @@ export function socketDirFor(stateDir: string): string {
   return dir
 }
 
+/** The connection to the host went away (the host itself refused nothing). */
+export class ConnectionLost extends Error {}
+
 export class HostConnection {
   state: ConnectionState = 'connecting'
   hello: HelloResult | undefined
@@ -59,6 +64,8 @@ export class HostConnection {
   private attempt = 0
   private timer: NodeJS.Timeout | undefined
   private stopped = false
+  /** The current connection attempt; a drop ends it, so an older one still running stops instead of retrying too. */
+  private epoch = 0
   /** Counts SSH masters started; port forwards live and die with one. */
   generation = 0
 
@@ -120,7 +127,7 @@ export class HostConnection {
     // The handshake and the catch-up run while connecting; everything else waits for it.
     if (!SETUP_METHODS.has(method)) await this.connected(waitMs)
     const socket = this.socket
-    if (socket === undefined || socket.destroyed) throw new Error(`not connected to ${this.options.alias}`)
+    if (socket === undefined || socket.destroyed) throw new ConnectionLost(`not connected to ${this.options.alias}`)
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject })
@@ -143,17 +150,24 @@ export class HostConnection {
 
   private async connect(): Promise<void> {
     if (this.stopped) return
+    const epoch = ++this.epoch
+    const current = (): void => { if (epoch !== this.epoch) throw new ConnectionLost(`connection to ${this.options.alias} was lost`) }
     try {
       await mkdir(this.options.stateDir, { recursive: true, mode: 0o700 })
       await this.startMaster()
+      current()
       await this.openSocket()
       this.hello = await this.request('hello', { protocol: PROTOCOL_VERSION })
       await this.onConnected?.()
+      current()
       await this.request('subscribe', {})
+      current()
       this.attempt = 0
       this.setState('connected')
       this.options.log(`connected to ${this.options.alias} (${this.hello.hostname}, DSH ${this.hello.dsh})`)
     } catch (error) {
+      // A drop has already scheduled the next attempt.
+      if (epoch !== this.epoch) return
       ;(this.options.warn ?? this.options.log)(`${this.options.alias}: ${error instanceof Error ? error.message : String(error)}`)
       this.retry()
     }
@@ -161,13 +175,15 @@ export class HostConnection {
 
   private retry(): void {
     if (this.stopped) return
+    this.epoch += 1
     this.socket?.destroy()
     this.socket = undefined
-    for (const [, waiter] of this.pending) waiter.reject(new Error(`connection to ${this.options.alias} was lost`))
+    for (const [, waiter] of this.pending) waiter.reject(new ConnectionLost(`connection to ${this.options.alias} was lost`))
     this.pending.clear()
     this.setState('reconnecting')
     const delay = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)] ?? 30_000
     this.attempt += 1
+    if (this.timer !== undefined) clearTimeout(this.timer)
     this.timer = setTimeout(() => { void this.connect() }, delay)
   }
 
@@ -175,11 +191,17 @@ export class HostConnection {
   private async startMaster(): Promise<void> {
     if (this.master !== undefined && this.master.exitCode === null && existsSync(this.localSocket)) return
     this.master?.kill()
+    try {
+      await this.options.refreshConfig?.()
+    } catch (error) {
+      ;(this.options.warn ?? this.options.log)(`${this.options.alias}: keeping the SSH settings from before: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (this.stopped) throw new Error('stopped')
     rmSync(this.localSocket, { force: true })
     rmSync(this.controlSocket, { force: true })
     const child = spawn('ssh', [
       '-F', this.options.sshConfig, '-M', '-S', this.controlSocket, '-N',
-      '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'StreamLocalBindUnlink=yes',
+      '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ExitOnForwardFailure=yes', '-o', 'StreamLocalBindUnlink=yes',
       '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3',
       '-L', `${this.localSocket}:${this.options.remoteSocket}`, this.options.alias,
     ], { stdio: ['ignore', 'ignore', 'pipe'] })

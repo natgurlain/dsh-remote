@@ -20,7 +20,7 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import type { HostConnection } from './connection.ts'
+import { ConnectionLost, type HostConnection } from './connection.ts'
 import { LogCache, readWithCache } from './log-cache.ts'
 import type { RemoteSessionSummary, SessionLog } from './protocol.ts'
 import { RemoteAgent, type RemoteStatus } from './remote-agent.ts'
@@ -271,6 +271,7 @@ export class Mirror {
         try {
           await this.catchUp(summary.id)
         } catch (error) {
+          if (error instanceof ConnectionLost) throw error
           this.host.log(`${this.alias}: reading ${summary.id}: ${error instanceof Error ? error.message : String(error)}`)
         }
       }
@@ -494,7 +495,7 @@ export class Mirror {
       }
       return
     }
-    if (event.seq > mirror.session.seq) { void this.catchUp(sessionId); return }
+    if (event.seq > mirror.session.seq) { void this.catchUp(sessionId).catch(() => undefined); return }
     this.appendOne(sessionId, mirror.session, event)
   }
 

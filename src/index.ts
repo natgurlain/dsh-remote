@@ -20,6 +20,7 @@ import { ModelSync } from './model-sync.ts'
 import { DEFAULT_EXCEPT, PluginSync } from './plugin-sync.ts'
 import { DreamingSync } from './dreaming-sync.ts'
 import { readFile } from 'node:fs/promises'
+import { writeTunnelConfig } from './cli/tunnel.ts'
 import { SERVICE_CALLS, SERVICE_STREAMS } from './protocol.ts'
 import { Router, type ReceiptReader, type RoutedHost } from './router.ts'
 import { PortForwarder, TerminalHub } from './panels.ts'
@@ -104,6 +105,9 @@ export function apply(rawCtx: unknown, config: Config): void {
         remoteSocket: host.socket,
         stateDir,
         sshConfig: join(stateDir, 'ssh_config'),
+        refreshConfig: async () => {
+          if ((await writeTunnelConfig(host.alias, stateDir)).changed) file('info', `${host.alias}: your SSH settings for it changed; using them`)
+        },
         log: (message) => { logger.info(message); file('info', message) },
         warn: (message) => { logger.warn(message); file('warn', message) },
       })
