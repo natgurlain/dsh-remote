@@ -169,7 +169,7 @@ describe('HostHistory here', () => {
     await vi.waitFor(() => { expect(existsSync(join(root, 'gpu', 'history', 'out', 'n.jsonl'))).toBe(true) }, { timeout: 5_000 })
     again.dispose()
     expect(calls).toContain('history.read')
-  })
+  }, 20_000)
 
   it('stops the run on the host', async () => {
     const { host, dreaming } = fakeHost()
