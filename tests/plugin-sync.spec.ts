@@ -13,7 +13,7 @@ import { applyPlugins, packageContents, packPlugin, planOf, PluginSync, readPlug
 const temp = (): string => mkdtempSync(join(tmpdir(), 'dsh-remote-plugins-'))
 const write = (path: string, text: string): void => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, text) }
 
-/** A desktop profile here: built-ins, this plugin, the browser bridge, dsh-dreaming from npm, one plugin from a folder. */
+/** A desktop profile here: built-ins (one of them only in the app), this plugin, the browser bridge, dsh-dreaming from npm, one plugin from a folder. */
 function desktopHome(): { home: string; folder: string } {
   const home = temp()
   const folder = join(temp(), 'my-plugin')
@@ -26,7 +26,7 @@ function desktopHome(): { home: string; folder: string } {
   const profile = join(home, 'profiles', 'desktop')
   write(join(profile, 'package.json'), JSON.stringify({
     name: 'dsh-profile-desktop',
-    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@natgurlain/dsh-remote', '@natgurlain/dsh-browser-agent', '@natgurlain/dsh-dreaming', '@me/my-plugin'] } },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-desktop-host', '@natgurlain/dsh-remote', '@natgurlain/dsh-browser-agent', '@natgurlain/dsh-dreaming', '@me/my-plugin'] } },
     dependencies: {
       '@natgurlain/dsh-remote': 'file:/x/dsh-remote.tgz',
       '@natgurlain/dsh-browser-agent': 'link:/x/browser',
@@ -89,7 +89,7 @@ describe('plugin sync', () => {
     const fromBundle = await readPluginSetup(plain.home, 'desktop')
     expect(fromBundle?.dreamingRoot).toBe(join(plain.home, 'dreaming'))
     expect((parse(planOf(fromBundle!).rows) as Array<{ config: unknown }>)[0]?.config).toEqual({ maxSessionsPerDream: 20, auto: { enabled: false, intervalHours: 24 } })
-    // A plugin whose folder is gone is not sent, and the host keeps what it has of it.
+    // A plugin whose folder is gone is not sent, and the host keeps what it has of it. The app's own part is never sent, even with an empty exclude list.
     const all = await readPluginSetup(home, 'desktop', [])
     expect(all?.skipped.map((entry) => entry.name)).toEqual(['@natgurlain/dsh-browser-agent'])
     expect(all?.bundles).not.toContain('@natgurlain/dsh-browser-agent')

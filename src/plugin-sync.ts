@@ -33,6 +33,11 @@ import { parseEntries, providerRows, YAML_OPTIONS, type Entry } from './cli/prof
 
 /** This plugin: the host runs its own companion, never a copy of this machine's. */
 export const SELF = '@natgurlain/dsh-remote'
+/**
+ * Parts of the desktop app itself: they run the app's window and exist only in
+ * the app's DSH, never in the DSH on a host, so they are not sent.
+ */
+export const APP_ONLY: readonly string[] = ['@deepseek-ai/dsh-desktop-host']
 /** Left out unless the host entry says otherwise. */
 export const DEFAULT_EXCEPT: readonly string[] = []
 export const DREAMING = '@natgurlain/dsh-dreaming'
@@ -104,7 +109,7 @@ export async function readPluginSetup(home: string, profile: string, except: rea
   const manifestPath = join(dir, 'package.json')
   if (!existsSync(manifestPath)) return undefined
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as ProfileManifest
-  const skip = new Set([SELF, ...except])
+  const skip = new Set([SELF, ...APP_ONLY, ...except])
   const listed = (manifest.dsh?.profile?.bundles ?? []).filter((name) => !skip.has(name))
   const plugins: LocalPlugin[] = []
   const skipped: PluginSetup['skipped'] = []
