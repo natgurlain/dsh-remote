@@ -126,6 +126,23 @@ describe('HostHistory here', () => {
     expect(await history.run()).toMatch(/^gpu: the history run is done/)
   })
 
+  it('tries an automatic start again when the companion on the host did not know the history yet', async () => {
+    const { host, dreaming } = fakeHost()
+    const real = host.request.bind(host)
+    let old = true
+    host.request = (async (method: string, params: never) => {
+      if (old && method === 'history.control') throw new Error('unknown method history.control')
+      return await real(method as never, params)
+    }) as typeof host.request
+    const warnings: string[] = []
+    const auto = new HostHistory({ alias: 'gpu', root: temp(), host, auto: true, retryMs: 20, claudeProjects: temp(), pullEveryMs: 10, log: () => {}, warn: (m) => { warnings.push(m) } })
+    auto.start()
+    await vi.waitFor(() => { expect(warnings.some((w) => /unknown method/.test(w))).toBe(true) })
+    old = false
+    await vi.waitFor(() => { expect(existsSync(join(dreaming, 'history', 'control.json'))).toBe(true) }, { timeout: 5_000 })
+    auto.dispose()
+  })
+
   it('resumes pulling when the host connects again, and starts on its own only with auto', async () => {
     const { host, dreaming, calls } = fakeHost()
     const root = temp()

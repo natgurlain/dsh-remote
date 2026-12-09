@@ -175,6 +175,8 @@ export interface HistoryOptions {
   host: HistoryHost
   /** Start on the first connect when no history run was ever asked for. */
   auto?: boolean
+  /** Wait before trying a failed automatic start again (ms, default 60 s). */
+  retryMs?: number
   /** This machine's Claude Code projects (for its SSH chats' folders). */
   claudeProjects?: string
   /** How often progress is pulled while the host works; default 2 minutes. */
@@ -209,6 +211,7 @@ export function describeHostState(state: Record<string, unknown> | undefined): s
 /** Here: one host's history run, from the command to `history-done.json`. */
 export class HostHistory {
   private timer: NodeJS.Timeout | undefined
+  private retry: NodeJS.Timeout | undefined
   private pulling: Promise<boolean> | undefined
   private offState: (() => void) | undefined
   private stopped = false
@@ -239,7 +242,15 @@ export class HostHistory {
         const job = await this.job()
         if (job === undefined && this.options.auto === true) { await this.run(); return }
         if (job?.running === true) this.schedule(Math.min(1_000, this.options.pullEveryMs ?? 1_000))
-      })().catch((error: unknown) => { this.options.warn(`${this.options.alias}: could not follow its history run: ${error instanceof Error ? error.message : String(error)}`) })
+      })().catch((error: unknown) => {
+        this.options.warn(`${this.options.alias}: could not follow its history run: ${error instanceof Error ? error.message : String(error)}`)
+        // The host may still be on an older companion that the plugin sync is about to replace: try again.
+        if (this.options.auto === true && !this.stopped) {
+          if (this.retry !== undefined) clearTimeout(this.retry)
+          this.retry = setTimeout(() => { this.retry = undefined; if (this.options.host.state === 'connected') onConnected() }, this.options.retryMs ?? 60_000)
+          this.retry.unref?.()
+        }
+      })
     }
     this.offState = this.options.host.onState((state) => { if (state === 'connected') onConnected() })
     if (this.options.host.state === 'connected') onConnected()
@@ -248,6 +259,7 @@ export class HostHistory {
 
   dispose(): void {
     this.stopped = true
+    if (this.retry !== undefined) clearTimeout(this.retry)
     this.offState?.()
     if (this.timer !== undefined) clearTimeout(this.timer)
   }

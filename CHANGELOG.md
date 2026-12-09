@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- **An automatic history run starts even when the host is still updating.** With `history: { auto: true }`, the first try can reach the host's old companion a few seconds before the plugin sync loads the new one, and fail with "unknown method history.control". It now tries again a minute later instead of waiting for the next connect.
+
 ## 0.5.0
 
 - `/remote history <alias>` asks dsh-dreaming on the host to read all the host's own Claude Code and Codex chats once (`/remote history <alias> status | stop`; `/remote status`). The chats stay on the host; its proposals come to `~/.dsh/remote/<alias>/history/` for dsh-dreaming here to merge. The run survives reconnects and app restarts, and `history-done.json` marks the end. `history.auto` starts it on the first connect (default off). ([#1](https://github.com/natgurlain/dsh-remote/issues/1))

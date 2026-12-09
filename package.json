@@ -1,7 +1,7 @@
 {
   "name": "@natgurlain/dsh-remote",
   "description": "Work on SSH hosts from the DeepSeek Harness desktop app, like Claude Code's SSH sessions: the host's conversations appear in the app's sidebar and Conversation UI",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "author": "Nat Gurlain",
   "license": "MIT",
   "homepage": "https://github.com/natgurlain/dsh-remote#readme",
