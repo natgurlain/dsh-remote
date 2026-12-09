@@ -12,6 +12,7 @@
  */
 
 import type { MemoryStoreCopy } from './dreaming-sync.ts'
+import type { HistoryControl, HistoryRead } from './history.ts'
 import type { LinkMessage } from './link.ts'
 import type { PluginPlan, PluginsApplied } from './plugin-sync.ts'
 
@@ -116,6 +117,12 @@ export interface Methods {
   'plugins.upload': { params: { name: string; hash: string; sha256: string; data: string }; result: null }
   /** dsh-dreaming's memory, copied from this machine. */
   'dreaming.sync': { params: { stores: MemoryStoreCopy[] }; result: { changed: string[]; removed: string[] } }
+  /** Ask the host's dsh-dreaming to run (all chats) or stop its one-time history read (history.ts). */
+  'history.control': { params: { action: 'start' | 'stop' }; result: HistoryControl }
+  /** The history read's progress and what is new of its proposals, past the sizes this machine has. */
+  'history.read': { params: { have: Record<string, number>; maxBytes?: number }; result: HistoryRead }
+  /** Which of these folders exist on the host. */
+  'folders.existing': { params: { paths: string[] }; result: { existing: string[] } }
   /** One message between plugins of this machine and of the host (link.ts). */
   link: { params: LinkMessage; result: null }
 }

@@ -73,6 +73,30 @@ export async function readMemoryCopies(root: string, folders: ReadonlyMap<string
   return copies
 }
 
+/**
+ * Placeholder folder here → host folder, for every host folder known here:
+ * those the mirror opened (`foldersFile`, placeholder → host folder) and those
+ * named by the host's history read or this machine's SSH chats there
+ * (`historyFolders`, `history/folders.json`: host
+ * folder → placeholder). The mirror's entries win.
+ */
+export function hostFolders(foldersFile: string, historyFolders?: string): Map<string, string> {
+  const folders = new Map<string, string>()
+  const read = (file: string | undefined): Record<string, string> => {
+    try {
+      if (file !== undefined && existsSync(file)) return JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>
+    } catch { /* none yet, or half written */ }
+    return {}
+  }
+  for (const [hostCwd, placeholder] of Object.entries(read(historyFolders))) {
+    if (typeof placeholder === 'string') folders.set(placeholder, hostCwd)
+  }
+  for (const [placeholder, hostCwd] of Object.entries(read(foldersFile))) {
+    if (typeof hostCwd === 'string') folders.set(placeholder, hostCwd)
+  }
+  return folders
+}
+
 const safeKey = (key: string): boolean => key === 'global' || /^ws-[0-9a-f]{12}$/.test(key)
 const safePath = (path: string): boolean => path !== '' && !path.startsWith('/') && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
 
@@ -133,7 +157,14 @@ export class DreamingSync {
     private readonly foldersFile: string,
     private readonly log: (message: string) => void,
     private readonly warn: (message: string) => void,
+    /** The file the history run keeps host folder → placeholder in (history.ts). */
+    private readonly historyFolders?: string,
   ) {}
+
+  /** Send the memory again now (a host folder became known). */
+  refresh(): Promise<void> {
+    return this.root === undefined ? Promise.resolve() : this.now()
+  }
 
   /** Follow `root` (dsh-dreaming's memory here), or stop following when undefined; resolves after sending it once. */
   async follow(root: string | undefined): Promise<void> {
@@ -175,10 +206,7 @@ export class DreamingSync {
   async sync(): Promise<void> {
     const root = this.root
     if (root === undefined || this.connection.state !== 'connected') return
-    let folders = new Map<string, string>()
-    try {
-      if (existsSync(this.foldersFile)) folders = new Map(Object.entries(JSON.parse(readFileSync(this.foldersFile, 'utf8')) as Record<string, string>))
-    } catch { /* no folders yet */ }
+    const folders = hostFolders(this.foldersFile, this.historyFolders)
     try {
       const copies = await readMemoryCopies(root, folders)
       const result = await this.connection.request('dreaming.sync', { stores: copies })

@@ -22,6 +22,7 @@ import { Mirror, type MirrorHost, type MirrorLog } from './mirror.ts'
 import { ModelSync } from './model-sync.ts'
 import { DEFAULT_EXCEPT, PluginSync } from './plugin-sync.ts'
 import { DreamingSync } from './dreaming-sync.ts'
+import { HostHistory, runRemoteCommand } from './history.ts'
 import { readFile } from 'node:fs/promises'
 import { writeTunnelConfig } from './cli/tunnel.ts'
 import { SERVICE_CALLS, SERVICE_STREAMS } from './protocol.ts'
@@ -50,6 +51,11 @@ export interface HostConfig {
   shareBrowser?: boolean
   /** Whether DSH on the host runs only while the app does (quit.ts); default false. */
   quitWithApp?: boolean
+  /** The host's one-time history read for dsh-dreaming (history.ts). */
+  history?: {
+    /** Start it on the first connect, without `/remote history <alias>`; default false. */
+    auto?: boolean
+  }
 }
 
 export interface Config {
@@ -68,6 +74,9 @@ export const Config: z<Config> = z.object({
     pluginsExcept: z.array(z.string()).default([...DEFAULT_EXCEPT]),
     shareBrowser: z.boolean(),
     quitWithApp: z.boolean(),
+    history: z.object({
+      auto: z.boolean(),
+    }),
   })).default([]),
   root: z.string(),
 }) as z<Config>
@@ -115,6 +124,9 @@ export function apply(rawCtx: unknown, config: Config): void {
       ? { kind: 'image', mediaType: staged.attachment.mediaType ?? 'image/png', data, ...(staged.attachment.name === undefined ? {} : { name: staged.attachment.name }) }
       : { kind: 'file', name: staged.attachment.name ?? 'file', data }
   }
+  // Per host: its history run (`/remote history`) and connection, for the /remote command.
+  const histories = new Map<string, HostHistory>()
+  const connections = new Map<string, HostConnection>()
   const router = new Router(root, routed, (message) => { logger.warn(message) }, readReceipt)
   for (const host of config.hosts) {
     ctx.effect(() => {
@@ -177,7 +189,21 @@ export function apply(rawCtx: unknown, config: Config): void {
       let stopPlugins = (): void => {}
       const dreaming = new DreamingSync(host.alias, connection, join(root, host.alias, 'folders.json'),
         (message) => { logger.info(message); file('info', message) },
-        (message) => { logger.warn(message); file('warn', message) })
+        (message) => { logger.warn(message); file('warn', message) },
+        join(root, host.alias, 'history', 'folders.json'))
+      // The host's one-time history read (/remote history): its proposals come here; their folders get memory there.
+      const history = new HostHistory({
+        alias: host.alias,
+        root,
+        host: connection,
+        ...(host.history?.auto === true ? { auto: true } : {}),
+        log: (message) => { logger.info(message); file('info', message) },
+        warn: (message) => { logger.warn(message); file('warn', message) },
+        onFolders: () => { void dreaming.refresh() },
+      })
+      histories.set(host.alias, history)
+      connections.set(host.alias, connection)
+      const stopHistory = history.start()
       if (host.syncPlugins !== false) {
         const plugins = new PluginSync(host.alias, connection, dshHome, host.modelsFrom ?? 'desktop', host.pluginsExcept ?? DEFAULT_EXCEPT,
           (message) => { logger.info(message); file('info', message) },
@@ -194,6 +220,9 @@ export function apply(rawCtx: unknown, config: Config): void {
         stopLink()
         stopModels()
         stopPlugins()
+        stopHistory()
+        histories.delete(host.alias)
+        connections.delete(host.alias)
         dreaming.stop()
         routed.splice(routed.indexOf(entry), 1)
         mirror.dispose()
@@ -207,6 +236,7 @@ export function apply(rawCtx: unknown, config: Config): void {
     router.routeWorkspaces(ctx.get('workspaceRegistry') as object)
     // Some services are mounted by their own loaders after boot: route each once it is there (all optional).
     const timers = new Set<NodeJS.Timeout>()
+    let offCommand = (): void => {}
     const when = (service: string, route: (instance: never) => void): void => {
       let tries = 0
       const look = (): void => {
@@ -234,9 +264,21 @@ export function apply(rawCtx: unknown, config: Config): void {
       when(name, (service: object) => { router.routeService(name, service) })
     }
     when('officeKit', (service: object) => { router.routeOffice(service) })
-    when('commands', (service: object) => { router.routeCommands(service) })
+    when('commands', (service: object) => {
+      router.routeCommands(service)
+      const register = (service as { register?: (definition: unknown) => () => void }).register
+      if (typeof register === 'function' && config.hosts.length > 0) {
+        offCommand = register.call(service, {
+          name: 'remote',
+          description: 'SSH hosts: status, and the one-time history read of a host\'s chats for dsh-dreaming',
+          input: { hint: 'status | history <host> [status | stop]' },
+          handler: (invocation: { rawInput: string }) => runRemoteCommand(invocation.rawInput, histories, (alias) => connections.get(alias)?.state),
+        })
+      }
+    })
     return () => {
       for (const timer of timers) clearTimeout(timer)
+      offCommand()
       router.dispose()
     }
   }, 'dsh-remote: routes')

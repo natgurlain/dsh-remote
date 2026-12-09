@@ -18,6 +18,7 @@ import { HostServices } from './host-services.ts'
 import { applyModels } from './model-sync.ts'
 import { applyPlugins, storeTarball, type PluginPlan } from './plugin-sync.ts'
 import { applyMemory, type MemoryStoreCopy } from './dreaming-sync.ts'
+import { existingFolders, readHistory, writeHistoryControl } from './history.ts'
 import { HostLink, LINK_SERVICE, PluginLink, type LinkMessage } from './link.ts'
 import { InteractionAborted, InteractionRelay } from './interactions.ts'
 import { encode, FORWARDED, LineDecoder, PROTOCOL_VERSION, type Frame, type ListeningPort, type RemoteListing, type RemoteSessionSummary } from './protocol.ts'
@@ -251,6 +252,21 @@ export function apply(rawCtx: unknown, config: Config): void {
         if (!Array.isArray(params.stores)) throw new Error('dreaming.sync needs stores')
         return applyMemory(join(home, 'dreaming'), join(home, 'remote-sync', 'memory.json'), params.stores as MemoryStoreCopy[])
       }
+      case 'history.control': {
+        const home = process.env.DSH_HOME
+        if (home === undefined || home === '') throw new Error('this DSH was not started by dsh-remote (no DSH_HOME)')
+        if (params.action !== 'start' && params.action !== 'stop') throw new Error('history.control needs action start or stop')
+        return writeHistoryControl(join(home, 'dreaming'), params.action)
+      }
+      case 'history.read': {
+        const home = process.env.DSH_HOME
+        if (home === undefined || home === '') throw new Error('this DSH was not started by dsh-remote (no DSH_HOME)')
+        const have = typeof params.have === 'object' && params.have !== null ? params.have as Record<string, number> : {}
+        return readHistory(join(home, 'dreaming'), have, typeof params.maxBytes === 'number' ? Math.min(params.maxBytes, 16 * 1024 * 1024) : undefined)
+      }
+      case 'folders.existing':
+        if (!Array.isArray(params.paths)) throw new Error('folders.existing needs paths')
+        return { existing: await existingFolders(params.paths.slice(0, 10_000) as string[]) }
       case 'hello':
         if (params.protocol !== PROTOCOL_VERSION) throw new Error(`protocol ${String(params.protocol)} is not supported here (this host speaks ${String(PROTOCOL_VERSION)}): run dsh-remote upgrade`)
         return { protocol: PROTOCOL_VERSION, dsh: config.dshVersion ?? 'unknown', home: homedir(), hostname: hostname() }

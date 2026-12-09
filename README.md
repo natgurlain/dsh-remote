@@ -68,6 +68,7 @@ flowchart LR
 - **The companion follows this plugin.** When you update dsh-remote here, the host gets the same version on its next sync and loads it without a restart, so running conversations there carry on. (Hosts with a companion older than 0.3.3 need `dsh-remote upgrade <alias>` once.) Set `pluginsExcept` in the host's entry to leave plugins out, or `syncPlugins: false` to turn this off.
 - **Browsers, with [dsh-browser-agent](https://github.com/natgurlain/dsh-browser-agent).** Agents on the host get a private browser of their own there (no logins, no window; it needs Chrome or Chromium on the host). With `dsh-remote share-browser <alias>` they can also use your browser here, with your logins, over the same SSH connection. That is off until you turn it on, because the host then decides when your browser asks: it follows the permission setting of the host's conversation, and its questions show in the app. Turn it on only for hosts you trust.
 - **One memory for [dsh-dreaming](https://github.com/natgurlain/dsh-dreaming).** This machine does the dreaming, host conversations included (it reads their copies here). The host's dsh-dreaming doesn't dream on its own: it gets your global memory and the memory of each host folder, and its conversations load it like yours do here.
+- **A host's chat history, read there.** `/remote history <host>` (typed in the app) asks dsh-dreaming on the host to read all of the host's own Claude Code and Codex chats once, with the host's model. The chats stay on the host. Only what it proposes (notes and skills per folder) comes here, to `~/.dsh/remote/<host>/history/`, and dsh-dreaming here merges it, so this machine stays the only one that writes memory. Each host folder named there, and each folder of this machine's Claude Code SSH chats that exists on the host, gets a placeholder folder here (listed in `history/folders.json`), and its memory goes to the host like that of any host folder. The run goes on through reconnects and app restarts; `history-done.json` marks the end.
 - **Folders on the host.** The app's folder browser lists **SSH: \<host\>** next to this machine's folders. A host folder becomes a workspace titled **\<host\> · \<folder\>**, backed by an empty placeholder folder under `~/.dsh/remote/<host>/`.
 - **Reconnects on its own.** A dropped connection is retried forever (1 s, doubling to 30 s), and the app catches up from the host's log.
 
@@ -103,6 +104,17 @@ The full map, with the DSH mechanism behind each row, is in [docs/DESIGN.md](doc
 | `dsh-remote upgrade <alias>` | Follow a new DSH version, or reinstall the companion (it follows this plugin on its own) |
 | `dsh-remote stop <alias> --server` | Stop DSH on the host |
 | `dsh-remote remove <alias> --yes` | Stop everything and forget the host (its sessions stay on the host) |
+
+In the app, in any conversation:
+
+| Command | What it does |
+|---|---|
+| `/remote status` | Each host's connection and history run |
+| `/remote history <alias>` | Start (or resume) the host's one-time history read for dsh-dreaming, all chats at once |
+| `/remote history <alias> status` | Its progress, rate and time left, as the host reports them |
+| `/remote history <alias> stop` | Stop it; what it found so far stays here |
+
+Set `history: { auto: true }` in a host's entry to start the history read on the first connect without the command (default: off).
 
 <details>
 <summary><b>setup options</b></summary>

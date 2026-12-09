@@ -696,7 +696,8 @@ export class Router {
       const [agent, line, attachments] = args as unknown as [{ id?: unknown } | string | undefined, string, unknown[] | undefined]
       const id = typeof agent === 'string' ? agent : agent?.id
       const host = self.ownerOf(id)
-      if (host === undefined) return Reflect.apply(original, this, args)
+      // `/remote` is this machine's own command, wherever it is typed.
+      if (host === undefined || /^\/?remote(?:\s|$)/.test(line.trim())) return Reflect.apply(original, this, args)
       const sessionId = id as string
       return (async () => {
         const portable = await self.portable(host, sessionId, attachments ?? [])
