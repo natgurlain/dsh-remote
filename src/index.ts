@@ -88,9 +88,9 @@ export const Config: z<Config> = z.object({
  *
  * DSH 0.3.0 constructs array data with the `sessionData` service that binds it
  * for its whole lifetime (the upgrade guide's first migration step); 0.2.3's
- * constructor takes the log only, ignores a second argument, and mounts no such
- * service, so `apply` passes `undefined` there. The cast bridges the two
- * constructor shapes; each version receives the arguments it expects.
+ * constructor takes the log only and ignores the service argument, so the
+ * mirror stays detached exactly as before whether the lookup finds the
+ * service or not. The cast bridges the two constructor shapes.
  */
 export function mirrorData(log: MirrorLog, service?: SessionDataService): ArraySessionData {
   const construct = ArraySessionData as unknown as new (
@@ -163,11 +163,10 @@ export function apply(rawCtx: unknown, config: Config): void {
       })
       const mirror = new Mirror(host.alias, root, connection, {
         sessions: ctx.sessions,
-        // 0.3.0 binds the mirror's data to the mounted sessionData service;
-        // 0.2.3 mounts none, and ctx.get returns undefined there, which its
-        // constructor ignores. Resolved per call: the service can mount after
-        // this plugin starts, and mirror data is only built once a host
-        // conversation arrives.
+        // 0.3.0 binds the mirror's data to the mounted sessionData service,
+        // resolved per call so a provider restart never leaves a stale binding;
+        // 0.2.3's constructor takes the log only and ignores the argument, so
+        // the mirror stays detached exactly as before either way.
         sessionData: (log: MirrorLog) => mirrorData(log, ctx.get('sessionData') as SessionDataService | undefined),
         workspaceRegistry: ctx.get('workspaceRegistry') as MirrorHost['workspaceRegistry'],
         agents: ctx.get('agents') as MirrorHost['agents'],

@@ -2,7 +2,7 @@
 
 ## 0.5.2
 
-- **Works with DSH 0.3.0.** There, array session data is constructed with the `sessionData` service that binds it; the mirrors built for a host's conversations now bind to the app's mounted service. DSH 0.2.3 has no such service and its constructor takes the log only, so behavior here is unchanged: mirrors stay detached in-memory data, never written on this machine. The DSH requirement now accepts `>=0.2.3-alpha.4 <0.4.0-0`.
+- **Works with DSH 0.3.0.** There, array session data is constructed with the `sessionData` service that binds it; the mirrors built for a host's conversations now bind to the app's mounted service, resolved per call so a provider restart never leaves a stale binding. DSH 0.2.3's constructor takes the log only and ignores the service argument, so mirrors stay detached in-memory data, never written on this machine, exactly as before. The DSH requirement now accepts `>=0.2.3-alpha.4 <0.4.0-0`.
 
 ## 0.5.1
 
