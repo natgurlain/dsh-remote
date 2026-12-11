@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2
+
+- **Works with DSH 0.3.0.** There, array session data is constructed with the `sessionData` service that binds it; the mirrors built for a host's conversations now bind to the app's mounted service. DSH 0.2.3 has no such service and its constructor takes the log only, so behavior here is unchanged: mirrors stay detached in-memory data, never written on this machine. The DSH requirement now accepts `>=0.2.3-alpha.4 <0.4.0-0`.
+
 ## 0.5.1
 
 - **An automatic history run starts even when the host is still updating.** With `history: { auto: true }`, the first try can reach the host's old companion a few seconds before the plugin sync loads the new one, and fail with "unknown method history.control". It now tries again a minute later instead of waiting for the next connect.

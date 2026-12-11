@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
 import { checkSessionLog } from '@deepseek-ai/dsh-session'
-import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
+import { ArraySessionData, type SessionDataService } from '@deepseek-ai/dsh-session-data'
 import { HostConnection } from './connection.ts'
 import { LINK_SERVICE, linkHost, PluginLink, type LinkConnection } from './link.ts'
 import { Mirror, type MirrorHost, type MirrorLog } from './mirror.ts'
@@ -85,9 +85,19 @@ export const Config: z<Config> = z.object({
  * DSH's in-memory session data over a host's log. It has no storage behind it,
  * so a mirror is never written on this machine. Each call gets its own list of
  * events: the data object takes it over and adds to it.
+ *
+ * DSH 0.3.0 constructs array data with the `sessionData` service that binds it
+ * for its whole lifetime (the upgrade guide's first migration step); 0.2.3's
+ * constructor takes the log only, ignores a second argument, and mounts no such
+ * service, so `apply` passes `undefined` there. The cast bridges the two
+ * constructor shapes; each version receives the arguments it expects.
  */
-export function mirrorData(log: MirrorLog): ArraySessionData {
-  return new ArraySessionData(checkSessionLog(log.id as never, log.header as never, [...log.events] as never, log.inheritedEventCount as never, 'detached'))
+export function mirrorData(log: MirrorLog, service?: SessionDataService): ArraySessionData {
+  const construct = ArraySessionData as unknown as new (
+    log: ReturnType<typeof checkSessionLog>,
+    service?: SessionDataService,
+  ) => ArraySessionData
+  return new construct(checkSessionLog(log.id as never, log.header as never, [...log.events] as never, log.inheritedEventCount as never, 'detached'), service)
 }
 
 interface Ctx {
@@ -153,7 +163,12 @@ export function apply(rawCtx: unknown, config: Config): void {
       })
       const mirror = new Mirror(host.alias, root, connection, {
         sessions: ctx.sessions,
-        sessionData: mirrorData,
+        // 0.3.0 binds the mirror's data to the mounted sessionData service;
+        // 0.2.3 mounts none, and ctx.get returns undefined there, which its
+        // constructor ignores. Resolved per call: the service can mount after
+        // this plugin starts, and mirror data is only built once a host
+        // conversation arrives.
+        sessionData: (log: MirrorLog) => mirrorData(log, ctx.get('sessionData') as SessionDataService | undefined),
         workspaceRegistry: ctx.get('workspaceRegistry') as MirrorHost['workspaceRegistry'],
         agents: ctx.get('agents') as MirrorHost['agents'],
         emit: (name, payload) => { ctx.emit(name, payload) },
