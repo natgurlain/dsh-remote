@@ -1,7 +1,7 @@
 {
   "name": "@natgurlain/dsh-remote",
   "description": "Work on SSH hosts from the DeepSeek Harness desktop app, like Claude Code's SSH sessions: the host's conversations appear in the app's sidebar and Conversation UI",
-  "version": "0.5.4",
+  "version": "0.6.0",
   "author": "Nat Gurlain",
   "license": "MIT",
   "homepage": "https://github.com/natgurlain/dsh-remote#readme",
@@ -39,6 +39,7 @@
       "types": "./lib/types/host-plugin.d.ts",
       "default": "./lib/host.js"
     },
+    "./client": "./lib/client.js",
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./picker": {
@@ -56,7 +57,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsc -b --pretty false && tsdown --config-loader native",
+    "build": "tsc -b --pretty false && tsdown --config-loader native && node -e \"require('node:fs').copyFileSync('src/client.js', 'lib/client.js')\"",
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run"
   },
@@ -76,6 +77,15 @@
     "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ],
+      "platform": "web"
     }
   },
   "main": "lib/index.js",

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- **Settings → Remote page and one-click companion upgrades.** Shows every configured SSH host's connection status, compares this machine's DSH version against the host's companion version, and lets you upgrade or reinstall a host's DSH in one click with live progress output (`/api/dsh-remote.status`, `/api/dsh-remote.upgrade`).
+- **Outdated sidebar badge.** Hidden when all hosts match your local DSH version; appears in the sidebar footer only when a host is outdated or currently upgrading.
+- **`/remote upgrade <host>`** slash command triggers the same upgrade from any conversation.
+
 ## 0.5.4
 
 - **Memory is sent to a host in small pieces, and only what it lacks.** dsh-dreaming's whole memory (12 MB here) went to the host in one message on every connect, every change and every 10 minutes. All traffic to a host shares one SSH connection, so on a slow link that message held up the chats and SSH's own keepalive, the connection dropped, and the next one began with the same message. Now the host first says what it has; missing files follow in pieces of about 128 KB, pieces that arrived are kept across a lost connection, and a store is replaced only once it is complete. When nothing changed, two short messages are sent. A host still on an older version gets the whole copy once, until its update is loaded.

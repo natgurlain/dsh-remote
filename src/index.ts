@@ -29,6 +29,15 @@ import { SERVICE_CALLS, SERVICE_STREAMS } from './protocol.ts'
 import { cancelQuit, quitWithApp, START_COMMAND } from './quit.ts'
 import { Router, type ReceiptReader, type RoutedHost } from './router.ts'
 import { PortForwarder, TerminalHub } from './panels.ts'
+import {
+  createLocalVersionReader,
+  handleRemoteStatusRequest,
+  handleRemoteUpgradeRequest,
+  REMOTE_STATUS_API_PATH,
+  REMOTE_UPGRADE_API_PATH,
+  UpgradeManager,
+  type FetchRegistry,
+} from './status-api.ts'
 
 export const name = 'dsh-remote'
 export const inject = ['sessions', 'workspaceRegistry', 'agents', 'sessionController']
@@ -137,6 +146,9 @@ export function apply(rawCtx: unknown, config: Config): void {
   // Per host: its history run (`/remote history`) and connection, for the /remote command.
   const histories = new Map<string, HostHistory>()
   const connections = new Map<string, HostConnection>()
+  const upgrades = new UpgradeManager()
+  const readLocalVersion = createLocalVersionReader()
+  const aliases = config.hosts.map((host) => host.alias)
   const router = new Router(root, routed, (message) => { logger.warn(message) }, readReceipt)
   for (const host of config.hosts) {
     ctx.effect(() => {
@@ -251,6 +263,7 @@ export function apply(rawCtx: unknown, config: Config): void {
     // Some services are mounted by their own loaders after boot: route each once it is there (all optional).
     const timers = new Set<NodeJS.Timeout>()
     let offCommand = (): void => {}
+    let offHttp = (): void => {}
     const when = (service: string, route: (instance: never) => void): void => {
       let tries = 0
       const look = (): void => {
@@ -278,20 +291,53 @@ export function apply(rawCtx: unknown, config: Config): void {
       when(name, (service: object) => { router.routeService(name, service) })
     }
     when('officeKit', (service: object) => { router.routeOffice(service) })
+    if (config.hosts.length > 0) {
+      when('connection', (service: { fetch?: FetchRegistry }) => {
+        const registry = service.fetch
+        if (typeof registry?.register !== 'function') return
+        const disposeStatus = registry.register({
+          path: REMOTE_STATUS_API_PATH,
+          methods: ['GET', 'POST'],
+          requestBody: 'buffered',
+          fetch: (request) => handleRemoteStatusRequest(request, readLocalVersion, aliases, connections, upgrades),
+        })
+        const disposeUpgrade = registry.register({
+          path: REMOTE_UPGRADE_API_PATH,
+          methods: ['POST'],
+          requestBody: 'buffered',
+          fetch: (request) => handleRemoteUpgradeRequest(request, readLocalVersion, aliases, connections, upgrades),
+        })
+        offHttp = () => { disposeStatus(); disposeUpgrade() }
+      })
+    }
     when('commands', (service: object) => {
       router.routeCommands(service)
       const register = (service as { register?: (definition: unknown) => () => void }).register
       if (typeof register === 'function' && config.hosts.length > 0) {
         offCommand = register.call(service, {
           name: 'remote',
-          description: 'SSH hosts: status, and the one-time history read of a host\'s chats for dsh-dreaming',
-          input: { hint: 'status | history <host> [status | stop]' },
-          handler: (invocation: { rawInput: string }) => runRemoteCommand(invocation.rawInput, histories, (alias) => connections.get(alias)?.state),
+          description: 'SSH hosts: status, upgrade remote DSH, and one-time history read for dsh-dreaming',
+          input: { hint: 'status | upgrade <host> | history <host> [status | stop]' },
+          handler: async (invocation: { rawInput: string }) => {
+            const parts = invocation.rawInput.trim().split(/\s+/u).filter((word) => word !== '')
+            if (parts[0]?.toLowerCase() === 'upgrade') {
+              const target = parts[1] ?? (aliases.length === 1 ? aliases[0] : undefined)
+              if (target === undefined || !aliases.includes(target)) {
+                return { kind: 'error', text: `Specify a configured host (${aliases.join(', ')}). Usage: /remote upgrade <host>` }
+              }
+              const { started } = upgrades.start(target)
+              return started
+                ? { kind: 'success', text: `Started upgrading ${target} to match this Mac's DSH version. Watch progress in Settings → Remote.` }
+                : { kind: 'error', text: `${target} is already upgrading.` }
+            }
+            return runRemoteCommand(invocation.rawInput, histories, (alias) => connections.get(alias)?.state)
+          },
         })
       }
     })
     return () => {
       for (const timer of timers) clearTimeout(timer)
+      offHttp()
       offCommand()
       router.dispose()
     }
